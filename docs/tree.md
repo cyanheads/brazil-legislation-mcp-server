@@ -1,6 +1,6 @@
 # brazil-legislation-mcp-server - Directory Structure
 
-Generated on: 2026-11-30 17:59:42
+Generated on: 2026-11-30 18:11:19
 
 ```text
 brazil-legislation-mcp-server/
@@ -24,6 +24,7 @@ brazil-legislation-mcp-server/
 │   ├── extensions.json
 │   └── settings.json
 ├── changelog/
+│   ├── 0.1.x/
 │   └── template.md
 ├── docs/
 │   └── design.md
@@ -215,6 +216,7 @@ brazil-legislation-mcp-server/
 ├── biome.json
 ├── bun.lock
 ├── bunfig.toml
+├── CHANGELOG.md
 ├── CLAUDE.md
 ├── devcheck.config.json
 ├── Dockerfile
