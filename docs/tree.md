@@ -1,6 +1,6 @@
 # brazil-legislation-mcp-server - Directory Structure
 
-Generated on: 2026-11-30 18:11:19
+Generated on: 2026-11-30 20:49:23
 
 ```text
 brazil-legislation-mcp-server/
@@ -135,10 +135,14 @@ brazil-legislation-mcp-server/
 │   ├── prune-musl-packages.ts
 │   ├── release-github.ts
 │   └── tree.ts
+├── skills/
+│   └── brazil-legislation-guide/
+│       └── SKILL.md
 ├── src/
 │   ├── domain/
 │   │   ├── changes/
-│   │   │   └── change-graph.ts
+│   │   │   ├── change-graph.ts
+│   │   │   └── filter-labels.ts
 │   │   └── citations/
 │   │       ├── provision.ts
 │   │       └── resolve.ts
@@ -160,9 +164,12 @@ brazil-legislation-mcp-server/
 │   │   ├── lexml/
 │   │   │   └── ficha.ts
 │   │   ├── mirror/
+│   │   │   ├── compile-search-query.ts
 │   │   │   ├── data-dir.ts
+│   │   │   ├── fold-search-text.ts
 │   │   │   ├── lifecycle.ts
 │   │   │   ├── mirror.ts
+│   │   │   ├── project-ementa.ts
 │   │   │   ├── reference.ts
 │   │   │   ├── schema.ts
 │   │   │   ├── sqlite-store.ts
@@ -206,7 +213,10 @@ brazil-legislation-mcp-server/
 │   │       └── text-service.test.ts
 │   ├── smoke/
 │   └── tools/
-│       └── legislation-contract.test.ts
+│       ├── citation-lookup.test.ts
+│       ├── get-changes.test.ts
+│       ├── legislation-contract.test.ts
+│       └── search-norms.test.ts
 ├── .dockerignore
 ├── .env.example
 ├── .gitattributes
