@@ -1,0 +1,264 @@
+/** src/services/text/parse-text.ts — Convert official print HTML into ordered legal text blocks. */
+
+import { type CheerioAPI, load } from 'cheerio';
+import {
+  formatProvision,
+  type ProvisionAddress,
+  type ProvisionComponent,
+  parseProvision,
+} from '../../domain/citations/provision.js';
+
+export interface TextBlock {
+  heading?: { label: string; level: number };
+  markdown: string;
+  provision?: ProvisionAddress;
+  superseded?: true;
+}
+
+export interface ParsedText {
+  blocks: TextBlock[];
+  notices: string[];
+}
+
+function bodyNodes($: CheerioAPI) {
+  return $('body').contents().toArray();
+}
+
+type Element = ReturnType<typeof bodyNodes>[number];
+const strike = 's, strike, del, [style*="line-through" i]';
+const block = 'p, h1, h2, h3, h4, h5, h6, table, blockquote, li';
+const ignored =
+  'script, style, template, noscript, iframe, img, svg, object, embed, [hidden], [style*="display:none" i], [style*="display: none" i]';
+const adct =
+  /^(?:ato (?:das|de) disposi[cç][oõ]es constitucionais transit[oó]rias|act (?:of|on) (?:the )?transitional constitutional provisions|acte des dispositions constitutionnelles transitoires|ADCT)\b/i;
+const annexHeading = /^(?:anexo|annex(?:e)?|schedule)\b(?:\s+(?:[0-9]+|[IVXLCDM]+|[A-Z])\b)?/i;
+const headings: [number, RegExp][] = [
+  [0, annexHeading],
+  [
+    1,
+    /^(?:parte|part(?:ie)?|livro|book|livre)\s+(?:[IVXLCDM]+|\d+|geral|especial|general|special)\b/i,
+  ],
+  [2, /^(?:t[ií]tulo|title|titre)\s+(?:[IVXLCDM]+|\d+|unique)\b/i],
+  [3, /^(?:cap[ií]tulo|chapter|chapitre)\s+(?:[IVXLCDM]+|\d+|[uú]nico|unique)\b/i],
+  [4, /^(?:se[cç][aã]o|section)\s+(?:[IVXLCDM]+|\d+|[uú]nica|unique)\b/i],
+  [5, /^(?:subse[cç][aã]o|subsection|sous-section)\s+(?:[IVXLCDM]+|\d+|[uú]nica|unique)\b/i],
+];
+
+function compact(value: string): string {
+  return value
+    .replace(/\u00ad/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function escapeText(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function safeHref(href: string | undefined, source: string): string | undefined {
+  if (!href) return;
+  try {
+    const url = new URL(href, source);
+    if (['https:', 'http:', 'mailto:'].includes(url.protocol) && !url.username && !url.password) {
+      return url.href;
+    }
+  } catch {
+    return;
+  }
+  return undefined;
+}
+
+function render(
+  $: CheerioAPI,
+  node: Element,
+  source: string,
+  historical: boolean,
+  inTable = false,
+): string {
+  if (node.type === 'text') {
+    const value = escapeText(node.data.replace(/[\t\n\r\u00a0 ]+/g, ' '));
+    return inTable ? value : value.replace(/[\\`*_[\]~]/g, '\\$&');
+  }
+  if (node.type !== 'tag') return '';
+  const element = $(node);
+  if (element.is(ignored)) return '';
+  const struck = element.is(strike);
+  if (struck && !historical) return '';
+  const html = inTable || node.name === 'table';
+  const inner = node.children.map((child) => render($, child, source, historical, html)).join('');
+  if (node.name === 'br') return html ? '<br>' : '  \n';
+  if (struck) return `<del>${inner}</del>`;
+  if (node.name === 'a') {
+    const href = safeHref(element.attr('href'), source);
+    if (!href) return inner;
+    return html
+      ? `<a href="${escapeText(href)}">${inner}</a>`
+      : `[${inner}](<${href.replace(/</g, '%3C').replace(/>/g, '%3E').replace(/&/g, '&amp;')}>)`;
+  }
+  if (/^(?:b|strong|i|em|u|sup|sub)$/.test(node.name))
+    return `<${node.name}>${inner}</${node.name}>`;
+  if (html && /^(?:table|thead|tbody|tfoot|tr|td|th|caption|p|ul|ol|li)$/.test(node.name)) {
+    const spans = ['colspan', 'rowspan']
+      .flatMap((key) => {
+        const value = element.attr(key);
+        return value && /^\d+$/.test(value) ? [` ${key}="${value}"`] : [];
+      })
+      .join('');
+    return `<${node.name}${spans}>${inner}</${node.name}>`;
+  }
+  return inner;
+}
+
+function label(value: string): string | undefined {
+  if (/^Article\s+(?:premier|1er)\b/i.test(value)) return 'Art. 1º';
+  const article = /^(art(?:igo|icle)?\.?\s*\d+(?:\s*[º°])?(?:[-‑–][A-Z]+\b)?)(?=\s|[.:-]|$)/i.exec(
+    value,
+  );
+  if (article) return article[1];
+  if (/^(?:par[aá]grafo [uú]nico|sole paragraph|paragraphe unique)\b/i.test(value))
+    return 'Parágrafo único';
+  const paragraph =
+    /^(?:§\s*|(?:paragraph(?:e)?|par[aá]grafo)\s+)(\d+(?:[º°])?(?:[-‑–][A-Z]+\b)?)(?=\s|[.:-]|$)/i.exec(
+      value,
+    );
+  if (paragraph) return `§ ${paragraph[1]}`;
+  const inciso = /^([IVXLCDM]+(?:-[A-Z]+)?)\s*[–—-]\s+/i.exec(value);
+  if (inciso) return inciso[1];
+  const alinea = /^([a-z])\)\s/i.exec(value);
+  if (alinea) return `alínea ${alinea[1]}`;
+  const item = /^(\d+)[.)]\s/.exec(value);
+  if (item) return `item ${item[1]}`;
+  return undefined;
+}
+
+/** Isolate the nested Office document before parsing, since HTML parsers merge nested body tags. */
+export function parseSenadoText(html: string, url: string): ParsedText | undefined {
+  const start = /<html\b[^>]*\bxmlns:o\s*=/i.exec(html);
+  if (!start) return;
+  const office = html.slice(start.index);
+  const end = /<\/html\s*>/i.exec(office);
+  if (!end) return;
+  const document = office.slice(0, end.index + end[0].length);
+  if (!/<body\b/i.test(document)) return;
+  const before = load(html.slice(0, start.index));
+  const notice = before('.alert')
+    .toArray()
+    .map((node) => compact(before(node).text()))
+    .find((value) => /texto não substitui.*diário oficial/i.test(value));
+  const parsed = parseText(document, url, false);
+  if (notice) parsed.notices.unshift(notice);
+  return parsed.blocks.length ? parsed : undefined;
+}
+
+/** Retain active wording and optionally show struck wording as <del> markup. */
+export function parsePlanaltoText(html: string, url: string, historical: boolean): ParsedText {
+  return parseText(html, url, historical);
+}
+
+function parseText(html: string, url: string, historical: boolean): ParsedText {
+  const $ = load(html);
+  $('body').find(ignored).remove();
+  const blocks: TextBlock[] = [];
+  const notices: string[] = [];
+  let scope: string | undefined;
+  let path: ProvisionComponent[] = [];
+  const order = ['article', 'paragraph', 'inciso', 'alinea', 'item'];
+
+  function add(
+    markdown: string,
+    raw: string,
+    active: string,
+    headingTag: boolean,
+    role: string,
+    centered = false,
+  ) {
+    if (!markdown.trim()) return;
+    const previous = blocks.at(-1);
+    if (/(?:este texto n[aã]o substitui|n[aã]o substitui o publicado)/i.test(active))
+      notices.push(active);
+    const adctHeading = adct.test(active);
+    const group = headings.find(([, pattern]) => pattern.test(active));
+    const isHeading =
+      adctHeading ||
+      group ||
+      headingTag ||
+      /(?:Epigrafe|NomedeAgrupador|RotulodeAgrupador)/i.test(role);
+    const item: TextBlock = {
+      markdown: markdown.trim().replace(/^(\d+)([.)])(?=\s)/, '$1\\$2'),
+    };
+    const activeLabel = label(active);
+    const printed = activeLabel ?? (historical ? label(raw) : undefined);
+    let component: ProvisionComponent | undefined;
+    if (printed) {
+      component = /^art/i.test(printed)
+        ? parseProvision(printed)?.components[0]
+        : parseProvision(`Art. 1, ${printed}`)?.components[1];
+    }
+    if (adctHeading || group?.[0] === 0) {
+      scope = adctHeading
+        ? 'ADCT'
+        : parseProvision(annexHeading.exec(active)?.[0] ?? '')?.address.toUpperCase();
+    }
+    if (isHeading && !component) {
+      if (adctHeading || group) path = [];
+      if (/NomedeAgrupador/i.test(role) && previous?.heading) {
+        previous.heading.label = `${previous.heading.label} — ${active}`;
+        previous.markdown = `${previous.markdown}\n\n${markdown.trim()}`;
+        return;
+      }
+      if (active) item.heading = { label: active, level: adctHeading ? 0 : (group?.[0] ?? 6) };
+      const annexAddress = group?.[0] === 0 ? parseProvision(scope ?? 'Anexo') : undefined;
+      if (annexAddress) item.provision = annexAddress;
+    }
+    if (!isHeading && !component && centered && previous?.heading && previous.heading.level < 6) {
+      previous.heading.label = `${previous.heading.label} — ${active}`;
+      previous.markdown = `${previous.markdown}\n\n${markdown.trim()}`;
+      return;
+    }
+    if (component && (component.kind === 'article' || path.length)) {
+      const level = order.indexOf(component.kind);
+      const next = [...path.filter((part) => order.indexOf(part.kind) < level), component];
+      if (!activeLabel) item.superseded = true;
+      else path = next;
+      item.provision = formatProvision(next, scope);
+    }
+    blocks.push(item);
+  }
+
+  function visit(node: Element) {
+    if (node.type === 'text') {
+      const value = compact(node.data);
+      if (value) add(render($, node, url, historical), value, value, false, '');
+      return;
+    }
+    if (node.type !== 'tag') return;
+    const element = $(node);
+    if (!element.is(block) && element.find(block).length) {
+      node.children.forEach(visit);
+      return;
+    }
+    const current = element.clone();
+    current.find('br').replaceWith(' ');
+    const raw = compact(current.text());
+    current.find(strike).remove();
+    const active = element.is(strike) ? '' : compact(current.text());
+    const centered =
+      /text-align\s*:\s*center/i.test(element.attr('style') ?? '') ||
+      element.attr('align')?.toLowerCase() === 'center';
+    add(
+      render($, node, url, historical),
+      raw,
+      active,
+      /^h[1-6]$/.test(node.name),
+      element.attr('class') ?? '',
+      centered,
+    );
+  }
+
+  bodyNodes($).forEach(visit);
+  return { blocks, notices };
+}

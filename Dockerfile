@@ -179,6 +179,7 @@ ENV MCP_HTTP_PORT=${PORT:-3010}
 ENV MCP_HTTP_HOST="0.0.0.0"
 ENV MCP_TRANSPORT_TYPE="http"
 ENV MCP_SESSION_MODE="stateless"
+ENV BRLAW_DATA_DIR="/usr/src/app/.mirror"
 ENV MCP_LOG_LEVEL="info"
 ENV LOGS_DIR="/var/log/brazil-legislation-mcp-server"
 

@@ -1,0 +1,484 @@
+/** src/services/text/text-service.ts — Select, compare and read official Brazilian legislative texts. */
+
+import { createHash } from 'node:crypto';
+import { invalidParams, McpError } from '@cyanheads/mcp-ts-core/errors';
+import { z } from 'zod';
+import { changesAfter, revokingAct } from '../../domain/changes/change-graph.js';
+import {
+  formatProvision,
+  type ProvisionAddress,
+  parseProvision,
+} from '../../domain/citations/provision.js';
+import { publication } from '../senado/senado-service.js';
+import type { NormRecord, Publication } from '../senado/types.js';
+import { type ParsedText, parseSenadoText, type TextBlock } from './parse-text.js';
+import { readPlanalto } from './planalto.js';
+
+export const textRequestSchema = z
+  .object({
+    version: z
+      .enum(['consolidated', 'as_published'])
+      .optional()
+      .describe('Text version. Defaults to consolidated. Omit when selecting a publication ID.'),
+    publication_id: z
+      .string()
+      .regex(/^\d+$/)
+      .optional()
+      .describe('Exact publication ID returned by brlaw_get_norm for this norm.'),
+    language: z
+      .enum(['pt', 'en', 'fr'])
+      .optional()
+      .describe(
+        'Text language. Defaults to Portuguese or the language of the explicit publication.',
+      ),
+    articles: z
+      .array(z.string().trim().min(1))
+      .min(1)
+      .optional()
+      .describe('Article or provision addresses in request order. The first 10 are processed.'),
+    sections: z
+      .array(z.string().trim().min(1))
+      .min(1)
+      .optional()
+      .describe(
+        'Section IDs from the outline for the same source version. Omit when selecting provisions.',
+      ),
+    include_superseded: z
+      .boolean()
+      .optional()
+      .describe('Show struck Planalto text as historical markup. Defaults to false.'),
+  })
+  .refine(
+    (input) => !(input.version && input.publication_id),
+    'version and publication_id are mutually exclusive.',
+  )
+  .refine(
+    (input) => !(input.articles && input.sections),
+    'articles and sections are mutually exclusive.',
+  );
+
+type TextRequest = z.infer<typeof textRequestSchema>;
+type Language = NonNullable<TextRequest['language']>;
+type Version = NonNullable<TextRequest['version']> | 'publication';
+const sourceKinds = {
+  ATMVA: 'senado_compilation',
+  ATMVACD: 'camara_compilation',
+  ATMVATRA: 'translation',
+  PUB: 'as_published',
+} as const;
+type Source = (typeof sourceKinds)[keyof typeof sourceKinds] | 'planalto' | 'publication';
+type DateBasis = 'official_publication' | 'senado_publication_record' | 'planalto_last_modified';
+
+interface TextSource {
+  observed_at: string;
+  parsed: ParsedText;
+  publication_id?: string;
+  served_language: Language;
+  served_version: Version;
+  source: Source;
+  source_date?: string;
+  source_date_basis?: DateBasis;
+  url: string;
+}
+
+type Alternative = Pick<
+  Publication,
+  'publication_id' | 'kind' | 'has_text' | 'official_url' | 'html_url'
+> & {
+  language: Language;
+};
+type Selection =
+  | { input: string; status: 'found'; markdown: string; address?: string }
+  | {
+      input: string;
+      status: 'revoked';
+      address: string;
+      revoking_act: NonNullable<ReturnType<typeof revokingAct>>;
+      reason: string;
+    }
+  | { input: string; status: 'not_found'; reason: string }
+  | { input: string; status: 'ambiguous'; candidates: string[] };
+
+interface Section {
+  articles?: { first: string; last: string };
+  estimated_characters: number;
+  heading: string;
+  id: string;
+}
+
+type Base = { requested_version: Version; requested_language: Language; notices: string[] };
+type Served = Base &
+  Omit<TextSource, 'parsed'> & {
+    acts_after_source:
+      | { status: 'known'; acts: ReturnType<typeof changesAfter> }
+      | { status: 'unknown'; reason: string };
+  };
+export type TextResult =
+  | (Base & { kind: 'unavailable'; reason: string; alternatives: Alternative[] })
+  | (Served & { kind: 'whole'; markdown: string })
+  | (Served & { kind: 'outline'; sections: Section[] })
+  | (Served & { kind: 'selected'; selections: Selection[]; remaining_articles?: string[] });
+
+const wholeCharacters = 24_000;
+const articleCount = 10;
+const publicationOrder = new Intl.Collator('en', { numeric: true });
+
+function languageOf(entry: Publication): Language {
+  return entry.language ?? 'pt';
+}
+
+function sourceOf(kind: string): Source {
+  if (kind === 'ATMVA' || kind === 'ATMVACD' || kind === 'ATMVATRA' || kind === 'PUB')
+    return sourceKinds[kind];
+  return 'publication';
+}
+
+function versionOf(source: Source): Version {
+  if (source === 'as_published' || source === 'publication') return source;
+  return 'consolidated';
+}
+
+function selectedRecordDate(entry: Publication): string | undefined {
+  const source = sourceOf(entry.kind);
+  if (source === 'as_published' || source === 'publication') return entry.date;
+  return entry.record_updated_at;
+}
+
+function selectedPublication(record: NormRecord, kind: string, language: Language) {
+  return record.publications
+    .filter((entry) => entry.kind === kind && languageOf(entry) === language)
+    .sort(
+      (a, b) =>
+        (selectedRecordDate(b) ?? '').localeCompare(selectedRecordDate(a) ?? '') ||
+        publicationOrder.compare(a.publication_id, b.publication_id),
+    );
+}
+
+async function fromPublication(
+  record: NormRecord,
+  entry: Publication,
+  notes: string[],
+  signal: AbortSignal,
+): Promise<TextSource | undefined> {
+  const id = entry.publication_id;
+  if (!entry.has_text || !entry.binary_id) {
+    notes.push(`${entry.kind} publication ${id} has no published HTML.`);
+    return undefined;
+  }
+  let body: Awaited<ReturnType<typeof publication>>;
+  try {
+    body = await publication(record.id, entry.binary_id, signal);
+  } catch (error) {
+    signal.throwIfAborted();
+    if (!(error instanceof McpError)) throw error;
+    notes.push(
+      `${entry.kind} publication ${id} was unavailable (${error.data?.reason ?? error.code}).`,
+    );
+    return undefined;
+  }
+  const parsed = body && parseSenadoText(body.html, body.url);
+  if (!parsed || !body) {
+    notes.push(`${entry.kind} publication ${id} did not return a recognizable legal document.`);
+    return undefined;
+  }
+  const source = sourceOf(entry.kind);
+  const sourceDate = selectedRecordDate(entry)?.slice(0, 10);
+  return {
+    parsed,
+    source,
+    served_version: versionOf(source),
+    served_language: languageOf(entry),
+    url: body.url,
+    publication_id: id,
+    observed_at: body.observed_at,
+    ...(sourceDate && {
+      source_date: sourceDate,
+      source_date_basis:
+        source === 'as_published' || source === 'publication'
+          ? 'official_publication'
+          : 'senado_publication_record',
+    }),
+  };
+}
+
+async function findText(
+  record: NormRecord,
+  input: TextRequest,
+  entry: Publication | undefined,
+  base: Base,
+  signal: AbortSignal,
+): Promise<TextSource | undefined> {
+  if (entry) return fromPublication(record, entry, base.notices, signal);
+  if (input.publication_id) return undefined;
+  const stages =
+    base.requested_language !== 'pt'
+      ? base.requested_version === 'as_published'
+        ? []
+        : ['ATMVATRA']
+      : base.requested_version === 'as_published'
+        ? ['PUB']
+        : ['ATMVA', 'ATMVACD', 'planalto', 'PUB'];
+  for (const stage of stages) {
+    if (stage === 'planalto') {
+      const page = await readPlanalto(
+        record,
+        input.include_superseded ?? false,
+        base.notices,
+        signal,
+      );
+      if (page)
+        return {
+          parsed: page.parsed,
+          source: 'planalto',
+          served_version: 'consolidated',
+          served_language: 'pt',
+          url: page.url,
+          observed_at: page.observed_at,
+          ...(page.date && { source_date: page.date, source_date_basis: 'planalto_last_modified' }),
+        };
+      continue;
+    }
+    const entries = selectedPublication(record, stage, base.requested_language);
+    if (!entries.length)
+      base.notices.push(`Senado lists no ${stage} publication for the requested language.`);
+    for (const row of entries) {
+      const result = await fromPublication(record, row, base.notices, signal);
+      if (result) return result;
+    }
+  }
+  return undefined;
+}
+
+function render(blocks: TextBlock[]): string {
+  return blocks.map((block) => block.markdown).join('\n\n');
+}
+
+function outline(source: Omit<TextSource, 'parsed'>, blocks: TextBlock[], markdown: string) {
+  const revision = createHash('sha256')
+    .update(JSON.stringify([source.url, source.publication_id, source.source_date, markdown]))
+    .digest('hex')
+    .slice(0, 16);
+  const starts: number[] = [0];
+  for (let i = 1; i < blocks.length; i++) {
+    const block = blocks[i];
+    if (block?.heading) starts.push(i);
+  }
+  return starts.map((start, index) => {
+    const heading = blocks[start]?.heading;
+    const end = heading
+      ? starts
+          .slice(index + 1)
+          .find((position) => (blocks[position]?.heading?.level ?? 6) <= heading.level)
+      : starts[index + 1];
+    const rows = blocks.slice(start, end);
+    const articles = rows.flatMap(({ provision, superseded }) =>
+      !superseded &&
+      provision?.components[0]?.kind === 'article' &&
+      provision.components.length === 1
+        ? [provision.address]
+        : [],
+    );
+    const first = articles[0];
+    const last = articles.at(-1);
+    const text = render(rows);
+    const section: Section = {
+      id: `${revision}-${index + 1}`,
+      heading: rows[0]?.heading?.label ?? (first ? `Provisions from ${first}` : 'Ungrouped text'),
+      ...(first && last && { articles: { first, last } }),
+      estimated_characters: text.length,
+    };
+    return { section, text };
+  });
+}
+
+function isMainScope(scope: string | undefined) {
+  return scope === 'CF' || scope === 'TEXTO PRINCIPAL';
+}
+
+function sameAddress(requested: ProvisionAddress, actual: ProvisionAddress) {
+  const main = isMainScope(requested.scope);
+  if (main ? actual.scope : requested.scope && requested.scope !== actual.scope) return false;
+  const components = requested.components.filter((part) => part.kind !== 'caput');
+  return (
+    components.length === actual.components.length &&
+    components.every(
+      (part, i) =>
+        part.kind === actual.components[i]?.kind && part.value === actual.components[i]?.value,
+    )
+  );
+}
+
+function selectArticle(record: NormRecord, input: string, source: TextSource): Selection {
+  const wanted = parseProvision(input);
+  if (!wanted)
+    return { input, status: 'not_found', reason: 'The provision address was not recognized.' };
+  const blocks = source.parsed.blocks;
+  const printed = blocks.flatMap((block, index) =>
+    block.provision && sameAddress(wanted, block.provision)
+      ? [{ index, address: block.provision, superseded: block.superseded }]
+      : [],
+  );
+  const active = printed.filter((block) => !block.superseded);
+  const matches = active.length ? active : printed;
+  const match = matches[0];
+  if (!match) {
+    const address = isMainScope(wanted.scope)
+      ? formatProvision(wanted.components).address
+      : wanted.address;
+    const evidence =
+      source.served_version === 'consolidated' &&
+      source.served_language === 'pt' &&
+      source.source_date
+        ? revokingAct(record, address, source.source_date)
+        : undefined;
+    if (evidence)
+      return {
+        input,
+        status: 'revoked',
+        address: wanted.address,
+        revoking_act: evidence,
+        reason: 'Senado records an explicit revocation before or on the source date.',
+      };
+    return {
+      input,
+      status: 'not_found',
+      reason: 'No matching provision appears in the served text.',
+    };
+  }
+  const caput = wanted.components.at(-1)?.kind === 'caput';
+  const mainScope = matches.some((item) => item.address.scope === 'ADCT')
+    ? 'CF'
+    : 'Texto principal';
+  const scopes = new Set(matches.map((item) => item.address.scope));
+  if (scopes.size > 1) {
+    const candidates = [
+      ...new Set(
+        matches.map(
+          ({ address }) =>
+            `${address.scope ? address.address : `${mainScope}, ${address.address}`}${caput ? ', caput' : ''}`,
+        ),
+      ),
+    ];
+    return { input, status: 'ambiguous', candidates };
+  }
+  const annex = wanted.components[0]?.kind === 'annex';
+  const level = match.address.components.length;
+  const annexLevel = blocks[match.index]?.heading?.level ?? 0;
+  const text = matches
+    .map(({ index }) => {
+      let start = index;
+      while (start > 0) {
+        const before = blocks[start - 1];
+        if (!before?.superseded || before.provision?.key !== match.address.key) break;
+        start--;
+      }
+      let end = index + 1;
+      for (; end < blocks.length; end++) {
+        const next = blocks[end];
+        if (!next) continue;
+        if (next.superseded && next.provision?.key === match.address.key) continue;
+        if (
+          annex
+            ? next.heading && next.heading.level <= annexLevel
+            : next.heading && next.heading.level < 6
+        )
+          break;
+        if (!annex && next.provision && (caput || next.provision.components.length <= level)) break;
+      }
+      return render(blocks.slice(start, end));
+    })
+    .join('\n\n');
+  return {
+    input,
+    status: 'found',
+    markdown: text,
+    address: caput ? wanted.address : match.address.address,
+  };
+}
+
+/** Read official text and its dated amendment evidence, or return available publications when it cannot be served. */
+export async function readText(
+  record: NormRecord,
+  input: TextRequest,
+  signal: AbortSignal,
+): Promise<TextResult> {
+  const entry = input.publication_id
+    ? record.publications.find((row) => row.publication_id === input.publication_id)
+    : undefined;
+  if (entry && input.language && input.language !== languageOf(entry)) {
+    throw invalidParams('The requested language differs from the explicit publication language.', {
+      reason: 'publication_language_conflict',
+    });
+  }
+  const base: Base = {
+    requested_version: input.publication_id ? 'publication' : (input.version ?? 'consolidated'),
+    requested_language: input.language ?? (entry ? languageOf(entry) : 'pt'),
+    notices: [],
+  };
+  const found = await findText(record, input, entry, base, signal);
+  if (!found)
+    return {
+      ...base,
+      kind: 'unavailable',
+      reason:
+        input.publication_id && !entry ? 'publication_not_in_norm' : 'requested_text_unavailable',
+      alternatives: record.publications.map((row) => ({
+        publication_id: row.publication_id,
+        kind: row.kind,
+        language: languageOf(row),
+        has_text: row.has_text,
+        ...(row.official_url && { official_url: row.official_url }),
+        ...(row.html_url && { html_url: row.html_url }),
+      })),
+    };
+  const { parsed, ...source } = found;
+  base.notices.push(...parsed.notices);
+  if (base.requested_version === 'consolidated' && source.served_version === 'as_published')
+    base.notices.push('Consolidated text was unavailable. The original publication is served.');
+  if (input.include_superseded && source.source !== 'planalto')
+    base.notices.push('Superseded markup is supported for Planalto pages.');
+  base.notices.push('Recorded acts after the source date do not establish legal effectiveness.');
+  const served: Served = {
+    ...base,
+    ...source,
+    acts_after_source: source.source_date
+      ? { status: 'known', acts: changesAfter(record, source.source_date) }
+      : { status: 'unknown', reason: 'The served source does not report a comparable date.' },
+  };
+  if (input.articles) {
+    const remaining = input.articles.slice(articleCount);
+    return {
+      ...served,
+      kind: 'selected',
+      selections: input.articles
+        .slice(0, articleCount)
+        .map((value) => selectArticle(record, value, found)),
+      ...(remaining.length && { remaining_articles: remaining }),
+    };
+  }
+  const markdown = render(parsed.blocks);
+  if (!input.sections && markdown.length <= wholeCharacters)
+    return { ...served, kind: 'whole', markdown };
+  const sections = outline(source, parsed.blocks, markdown);
+  if (!input.sections) {
+    served.notices.push(
+      `Text exceeds ${wholeCharacters.toLocaleString('en-US')} characters. Pass section IDs or provision addresses to read selected text.`,
+    );
+    return { ...served, kind: 'outline', sections: sections.map((row) => row.section) };
+  }
+  const byId = new Map(sections.map((row) => [row.section.id, row.text]));
+  return {
+    ...served,
+    kind: 'selected',
+    selections: input.sections.map((input) => {
+      const markdown = byId.get(input);
+      return markdown === undefined
+        ? {
+            input,
+            status: 'not_found',
+            reason: 'Request a new outline for the served source and use one of its section IDs.',
+          }
+        : { input, status: 'found', markdown };
+    }),
+  };
+}

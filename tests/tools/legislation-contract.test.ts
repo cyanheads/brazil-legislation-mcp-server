@@ -1,0 +1,788 @@
+/**
+ * @fileoverview Exercises legislative tools at the MCP contract and upstream HTTP boundaries.
+ * @module tests/tools/legislation-contract.test
+ */
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+
+const id = '27457334';
+const urn = 'urn:lex:br:federal:lei:2018-08-14;13709';
+const api = 'https://legis.senado.leg.br/dadosabertos/legislacao/';
+const publicationUrl = 'https://legis.senado.leg.br/norma/27457334/publicacao/27457731';
+const planaltoUrl = 'https://www.planalto.gov.br/ccivil_03/_ato2015-2018/2018/lei/l13709.htm';
+const identity = {
+  tipo: 'LEI-n',
+  descricao: 'Lei Numerada',
+  numero: '13709',
+  norma: 'LEI-13709-2018-08-14',
+  normaNome: 'Lei nº 13.709 de 14/08/2018',
+  dataassinatura: '14/08/2018',
+  apelido: 'LEI-13709-2018-08-14, Lei Geral de Proteção de Dados (LGPD)',
+};
+const later = {
+  codnormaposterior: '30762959',
+  nomeNormaPosterior: 'Medida Provisória nº 869 de 27/12/2018',
+  datAssinatura: '27/12/2018',
+  comentario: 'Declaração de Alteração Provisória',
+  itens: {
+    item: [
+      {
+        dispositivo: 'Art. 26, § 1, Inciso 2',
+        comentario: 'Alteração',
+        nota: 'Redação provisória',
+      },
+      { dispositivo: 'Art. 55', comentario: 'Revogação' },
+    ],
+  },
+};
+const earlier = {
+  codnormaAnterior: '613730',
+  nomeNormaAnterior: 'Lei nº 12.965 de 23/04/2014',
+  datAssinatura: '23/04/2014',
+  comentario: 'Declaração de Alteração Permanente',
+  itens: { item: { dispositivo: 'Art. 7, Inciso 1', comentario: 'Acréscimo' } },
+};
+
+function norm() {
+  return {
+    id,
+    identificacao: { ...identity, urlDocumento: `https://normas.leg.br/?urn=${urn}` },
+    publicacoes: {
+      publicacao: {
+        id: '27457354',
+        idBinario: '27457731',
+        tipo: 'PUB',
+        dispositivo: 'Publicação Original',
+        temTexto: 'S',
+        data: '15/08/2018',
+        dataAtualizacao: '2024-08-30T11:18:57Z',
+        urlPubOficial: 'https://www.in.gov.br/',
+      },
+    },
+    vides: { vide: later },
+    edivs: { ediv: earlier },
+  };
+}
+
+function detail(record: unknown = norm()) {
+  return Response.json({ DetalheDocumento: { documentos: { documento: record } } });
+}
+
+function noDetail() {
+  return Response.json({ DetalheDocumento: { documentos: '' } });
+}
+
+function yearRows(count: number) {
+  return Array.from({ length: count }, (_, index) => ({
+    ...identity,
+    id: String(1000 + index),
+    anoassinatura: '2018',
+    numero: String(1000 + index),
+    ementa: 'Proteção de dados',
+  }));
+}
+
+function listing(rows: ReturnType<typeof yearRows>) {
+  return Response.json({ ListaDocumento: { documentos: rows.length ? { documento: rows } : '' } });
+}
+
+let directory: string;
+let mirrorModule: typeof import('@/services/mirror/mirror.js');
+let tools: Awaited<ReturnType<typeof loadTools>>;
+
+async function loadTools() {
+  const [
+    { getNorm },
+    { getText },
+    { getChanges },
+    { lookupCitation },
+    { searchNorms },
+    { listReference },
+  ] = await Promise.all([
+    import('@/mcp-server/tools/definitions/get-norm.tool.js'),
+    import('@/mcp-server/tools/definitions/get-text.tool.js'),
+    import('@/mcp-server/tools/definitions/get-changes.tool.js'),
+    import('@/mcp-server/tools/definitions/lookup-citation.tool.js'),
+    import('@/mcp-server/tools/definitions/search-norms.tool.js'),
+    import('@/mcp-server/tools/definitions/list-reference.tool.js'),
+  ]);
+  return { getNorm, getText, getChanges, lookupCitation, searchNorms, listReference };
+}
+
+beforeEach(async () => {
+  vi.resetModules();
+  directory = await mkdtemp(join(tmpdir(), 'brlaw-contract-'));
+  vi.stubEnv('BRLAW_DATA_DIR', directory);
+  mirrorModule = await import('@/services/mirror/mirror.js');
+  tools = await loadTools();
+});
+
+afterEach(async () => {
+  await mirrorModule.mirror.close();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+  await rm(directory, { recursive: true });
+});
+
+function network(routes: Record<string, () => Response>) {
+  const fetchMock = vi.fn((input: URL) => {
+    const response = routes[input.href];
+    return response ? response() : new Response('Unexpected fixture request', { status: 418 });
+  });
+  vi.stubGlobal('fetch', fetchMock);
+  return fetchMock;
+}
+
+function textContent(result: Awaited<ReturnType<typeof runToolContract>>) {
+  const [block] = result.content;
+  expect(result.content).toHaveLength(1);
+  if (block?.type !== 'text') throw new Error('Expected a single text content block');
+  return block.text;
+}
+
+function success(result: Awaited<ReturnType<typeof runToolContract>>, expected: object) {
+  expect(result.isError, JSON.stringify(result.structuredContent)).not.toBe(true);
+  expect(result.structuredContent).toMatchObject(expected);
+  expect(JSON.parse(textContent(result))).toEqual(
+    JSON.parse(JSON.stringify(result.structuredContent)),
+  );
+  return result.structuredContent!;
+}
+
+function failure(
+  result: Awaited<ReturnType<typeof runToolContract>>,
+  code: number,
+  message: string,
+  reason?: string,
+) {
+  expect(result.isError).toBe(true);
+  expect(result.structuredContent).toMatchObject({
+    error: { code, ...(reason && { data: { reason } }) },
+  });
+  expect(textContent(result)).toContain(message);
+}
+
+it('pages live year results at the cap and past the end, and detects filter changes', async () => {
+  network({ [`${api}lista.json?ano=2018`]: () => listing(yearRows(201)) });
+  const input = { year_from: 2018, year_to: 2018, limit: 250, query: '' };
+  const first = await runToolContract(tools.searchNorms, input);
+  const page = tools.searchNorms.output.parse(
+    success(first, {
+      source: 'senado',
+      total: 201,
+      limit: 200,
+      next_offset: 200,
+      notices: ['The maximum page size is 200 rows.'],
+    }),
+  );
+  expect(page.rows).toHaveLength(200);
+  expect(page.rows[0]?.id).toBe('1000');
+  expect(page.page_token).toEqual(expect.any(String));
+  const next = { ...input, offset: 200, page_token: page.page_token };
+  success(await runToolContract(tools.searchNorms, next), { total: 201, rows: [{ id: '1200' }] });
+  success(await runToolContract(tools.searchNorms, { ...next, offset: 202 }), {
+    total: 201,
+    rows: [],
+    offset: 202,
+  });
+  failure(
+    await runToolContract(tools.searchNorms, { ...next, number: '1.200' }),
+    JsonRpcErrorCode.Conflict,
+    'Restart at offset 0',
+    'page_changed',
+  );
+});
+
+it('distinguishes an empty valid year, invalid range, and a cold index', async () => {
+  const fetchMock = network({ [`${api}lista.json?ano=1830`]: () => listing([]) });
+  success(await runToolContract(tools.searchNorms, { year_from: 1830, year_to: 1830 }), {
+    source: 'senado',
+    total: 0,
+    rows: [],
+  });
+  failure(
+    await runToolContract(tools.searchNorms, { year_from: 2019, year_to: 2018 }),
+    JsonRpcErrorCode.InvalidParams,
+    'year_from must be on or before year_to',
+    'invalid_range',
+  );
+  failure(
+    await runToolContract(tools.searchNorms, { query: 'dados' }),
+    JsonRpcErrorCode.ServiceUnavailable,
+    'Use a single-year listing',
+    'index_unavailable',
+  );
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+});
+
+it('invalidates an indexed search continuation after a committed dataset refresh', async () => {
+  let rows = yearRows(3);
+  network({ [`${api}lista.json?ano=2018`]: () => listing(rows) });
+  const seedMirror = mirrorModule.createLegislationMirror({
+    floor: 2018,
+    now: () => Date.UTC(2018, 11, 30),
+  });
+  try {
+    const signal = new AbortController().signal;
+    await seedMirror.runSync('init', signal);
+    const input = { query: 'protecao', sort: 'oldest' as const, limit: 1 };
+    const page = tools.searchNorms.output.parse(
+      success(await runToolContract(tools.searchNorms, input), {
+        source: 'mirror',
+        coverage: { ready: true },
+        total: 3,
+        next_offset: 1,
+        rows: [{ id: '1000' }],
+      }),
+    );
+    expect(page.page_token).toEqual(expect.any(String));
+    const next = { ...input, offset: 1, page_token: page.page_token };
+    success(await runToolContract(tools.searchNorms, next), { rows: [{ id: '1001' }] });
+    rows = yearRows(4);
+    await seedMirror.runSync('refresh', signal);
+    failure(
+      await runToolContract(tools.searchNorms, next),
+      JsonRpcErrorCode.Conflict,
+      'Restart at offset 0',
+      'page_changed',
+    );
+  } finally {
+    await seedMirror.close();
+  }
+});
+
+it('keeps sparse Senado metadata and publications when optional LexML is unavailable', async () => {
+  const lexUrl = `https://www.lexml.gov.br/urn/${urn}`;
+  const fetchMock = network({
+    [`${api}${id}.json`]: () => detail(),
+    [lexUrl]: () => new Response('', { status: 503, headers: { 'Retry-After': '120' } }),
+  });
+  const output = success(
+    await runToolContract(tools.getNorm, { norm: 'LGPD', include_lexml: true }),
+    {
+      found: true,
+      urn,
+      norm: { id, nicknames: ['Lei Geral de Proteção de Dados (LGPD)', 'LGPD'] },
+      publications: [
+        {
+          publication_id: '27457354',
+          binary_id: '27457731',
+          date: '2018-08-15',
+          official_url: 'https://www.in.gov.br/',
+        },
+      ],
+      text_versions: [{ publication_id: '27457354', version: 'as_published' }],
+      latest_related_act_date: '2018-12-27',
+      lexml: { status: 'unavailable', url: lexUrl, reason: 'upstream_unavailable' },
+    },
+  );
+  expect(output).not.toHaveProperty('norm.ementa');
+  expect(fetchMock.mock.calls.map(([url]) => url.href)).toEqual([`${api}${id}.json`, lexUrl]);
+});
+
+it('returns a classified error when the required Senado detail fails', async () => {
+  network({ [`${api}${id}.json`]: () => Response.json({ unexpected: {} }) });
+  failure(
+    await runToolContract(tools.getNorm, { norm: id }),
+    JsonRpcErrorCode.ServiceUnavailable,
+    'senado returned an unexpected response. Retry later.',
+    'upstream_response_invalid',
+  );
+});
+
+it('keeps a second-page LexML doctrine row with its provision, edition and source link', async () => {
+  const lexUrl = `https://www.lexml.gov.br/urn/${urn}`;
+  network({
+    [`${api}${id}.json`]: () => detail(),
+    [lexUrl]: () =>
+      new Response(
+        `<div class="list-group-item"><div class="row"><div class="text-right">Nome Uniforme</div><div class="text-left">${urn}</div></div><div class="row"><div class="text-right">Projeto de Origem</div><div class="text-left"><a href="/projetos/1">PL 1/2018</a></div></div></div><table id="doutrinaReferenciadaTable"><tr><th>Título</th><th>Dispositivo</th><th>Edição</th></tr><tr><td>Primeira obra</td><td>Art. 1</td><td>2019</td></tr><tr><td><a href="/doutrina/2">Segunda obra</a></td><td>Art. 26, § 1º, II</td><td>2ª ed., 2020</td></tr><tr><td>Terceira obra</td><td>Art. 55</td><td>2021</td></tr></table>`,
+      ),
+  });
+  success(
+    await runToolContract(tools.getNorm, {
+      norm: id,
+      include_lexml: true,
+      lexml_doctrine_offset: 1,
+      lexml_doctrine_limit: 1,
+    }),
+    {
+      found: true,
+      lexml: {
+        status: 'available',
+        url: lexUrl,
+        bill_of_origin: {
+          label: 'Projeto de Origem',
+          value: 'PL 1/2018',
+          links: [{ url: 'https://www.lexml.gov.br/projetos/1' }],
+        },
+        doctrine: {
+          columns: ['Título', 'Dispositivo', 'Edição'],
+          offset: 1,
+          total: 3,
+          next_offset: 2,
+          rows: [
+            {
+              values: ['Segunda obra', 'Art. 26, § 1º, II', '2ª ed., 2020'],
+              links: [{ label: 'Segunda obra', url: 'https://www.lexml.gov.br/doutrina/2' }],
+            },
+          ],
+        },
+      },
+    },
+  );
+});
+
+it('preserves in-order batch results, resolution guidance, and unprocessed citations', async () => {
+  vi.setSystemTime(new Date('2026-11-30T12:00:00Z'));
+  const outside = 'urn:lex:br:sao.paulo:lei:2018-08-14;13709';
+  const citation = 'Lei 13.709/2018, Art. 26, § 1º, II';
+  const fetchMock = network({
+    [`${api}LEI/13709/2018.json`]: () => detail(),
+    [`${api}LEI/13709/1818.json`]: noDetail,
+    [`${api}LEI/13709/1918.json`]: () =>
+      detail({
+        id: '1000',
+        identificacao: {
+          tipo: 'LEI-n',
+          descricao: 'Lei Numerada',
+          numero: '13709',
+          norma: 'LEI-13709-1918-08-14',
+          normaNome: 'Lei nº 13.709 de 14/08/1918',
+          dataassinatura: '14/08/1918',
+          apelido: '',
+          urlDocumento: 'https://normas.leg.br/?urn=urn:lex:br:federal:lei:1918-08-14;13709',
+        },
+      }),
+    [`https://www.lexml.gov.br/urn/${outside}`]: () =>
+      new Response(
+        `<div class="list-group-item"><div class="row"><div class="text-right">Nome Uniforme</div><div class="text-left">${outside}</div></div><div class="row"><div class="text-right">Título</div><div class="text-left"><a href="https://www.al.sp.gov.br/">Lei Estadual</a></div></div></div>`,
+      ),
+  });
+  const citations = [
+    citation,
+    'Lei 13709/18',
+    outside,
+    'Lei nº 12/xyz',
+    ...Array.from({ length: 21 }, () => citation),
+    '  próximo  ',
+    'último',
+  ];
+  const output = tools.lookupCitation.output.parse(
+    success(await runToolContract(tools.lookupCitation, { citations }), {
+      unprocessed: ['  próximo  ', 'último'],
+    }),
+  );
+  expect(output.results).toHaveLength(25);
+  expect(output.results.slice(0, 4)).toMatchObject([
+    { input: citation, status: 'found', norm: { id }, provision: 'Art. 26, § 1º, II' },
+    {
+      input: 'Lei 13709/18',
+      status: 'ambiguous',
+      candidates: [
+        { id: '1000', date_signed: '1918-08-14' },
+        { id, date_signed: '2018-08-14' },
+      ],
+      guidance: 'Choose a Senado ID from the candidates.',
+    },
+    {
+      input: outside,
+      status: 'outside_base',
+      metadata_only: true,
+      lexml: {
+        status: 'available',
+        fields: expect.arrayContaining([
+          {
+            label: 'Título',
+            value: 'Lei Estadual',
+            links: [{ label: 'Lei Estadual', url: 'https://www.al.sp.gov.br/' }],
+          },
+        ]),
+      },
+    },
+    { input: 'Lei nº 12/xyz', status: 'not_found', reason: 'invalid_citation' },
+  ]);
+  expect(output.results.at(-1)).toMatchObject({ input: citation, status: 'found', norm: { id } });
+  expect(fetchMock).toHaveBeenCalledTimes(4);
+});
+
+it('resolves a two-digit year to a match in the earliest covered century', async () => {
+  vi.setSystemTime(new Date('2026-11-30T12:00:00Z'));
+  const fetchMock = network({
+    [`${api}LEI/10/1850.json`]: () =>
+      detail({
+        id: '1000',
+        identificacao: {
+          ...identity,
+          numero: '10',
+          norma: 'LEI-10-1850-08-14',
+          normaNome: 'Lei nº 10 de 14/08/1850',
+          dataassinatura: '14/08/1850',
+        },
+      }),
+    [`${api}LEI/10/1950.json`]: noDetail,
+  });
+  success(await runToolContract(tools.lookupCitation, { citations: ['Lei 10/50'] }), {
+    results: [
+      {
+        status: 'found',
+        parsed: { years: [1850, 1950] },
+        norm: { id: '1000', date_signed: '1850-08-14' },
+      },
+    ],
+  });
+  expect(fetchMock.mock.calls.map(([url]) => url.href)).toEqual([
+    `${api}LEI/10/1850.json`,
+    `${api}LEI/10/1950.json`,
+  ]);
+});
+
+it('canonicalizes zero-padded norm numbers when matching live detail', async () => {
+  const input = 'Lei 013709/2018';
+  const fetchMock = network({ [`${api}LEI/13709/2018.json`]: () => detail() });
+  success(await runToolContract(tools.lookupCitation, { citations: [input] }), {
+    results: [
+      { input, status: 'found', parsed: { number: '13709' }, norm: { id, number: '13709' } },
+    ],
+  });
+  expect(fetchMock.mock.calls.map(([url]) => url.href)).toEqual([`${api}LEI/13709/2018.json`]);
+});
+
+it('excludes numbered acts from unnumbered date and sequence lookups', async () => {
+  const common = {
+    dataassinatura: '16/12/1830',
+    anoassinatura: '1830',
+    sequencia: '0',
+    apelido: '',
+  };
+  const unnumbered = {
+    ...common,
+    tipo: 'LEI-sn',
+    descricao: 'Lei não Numerada',
+    norma: 'LEI-1830-12-16-s0',
+    normaNome: 'Lei de 16/12/1830',
+  };
+  const numbered = {
+    ...identity,
+    ...common,
+    numero: '10',
+    norma: 'LEI-10-1830-12-16',
+    normaNome: 'Lei nº 10 de 16/12/1830',
+  };
+  const fetchMock = network({
+    [`${api}lista.json?tipo=LEI&data=18301216`]: () =>
+      Response.json({
+        ListaDocumento: {
+          documentos: {
+            documento: [
+              { ...numbered, id: '1000' },
+              { ...unnumbered, id: '572982' },
+            ],
+          },
+        },
+      }),
+    [`${api}1000.json`]: () => detail({ id: '1000', identificacao: numbered }),
+    [`${api}572982.json`]: () => detail({ id: '572982', identificacao: unnumbered }),
+    [`${api}LEI/18301216/0.json`]: () =>
+      Response.json({
+        DetalheDocumento: {
+          documentos: {
+            documento: [
+              { id: '1000', identificacao: numbered },
+              { id: '572982', identificacao: unnumbered },
+            ],
+          },
+        },
+      }),
+  });
+  success(
+    await runToolContract(tools.lookupCitation, {
+      citations: ['Lei de 16 de dezembro de 1830', 'Lei de 16 de dezembro de 1830, seq 00'],
+    }),
+    {
+      results: [
+        { status: 'found', norm: { id: '572982' } },
+        { status: 'found', parsed: { sequence: '0' }, norm: { id: '572982', sequence: '0' } },
+      ],
+    },
+  );
+  expect(fetchMock.mock.calls.map(([url]) => url.href)).toEqual([
+    `${api}lista.json?tipo=LEI&data=18301216`,
+    `${api}572982.json`,
+    `${api}LEI/18301216/0.json`,
+  ]);
+});
+
+it('resolves equivalent selectors once and keeps each input and provision on upstream failure', async () => {
+  const fetchMock = network({
+    [`${api}LEI/13709/2018.json`]: () => Response.json({ unexpected: {} }),
+  });
+  const citations = ['Lei 13.709/2018, Art. 1', 'LEI nº 13709/2018, Art. 26, § 1º, II'];
+  success(await runToolContract(tools.lookupCitation, { citations }), {
+    results: [
+      {
+        input: citations[0],
+        provision: 'Art. 1º',
+        status: 'unavailable',
+        reason: 'upstream_response_invalid',
+      },
+      {
+        input: citations[1],
+        provision: 'Art. 26, § 1º, II',
+        status: 'unavailable',
+        reason: 'upstream_response_invalid',
+      },
+    ],
+  });
+  expect(fetchMock.mock.calls.map(([url]) => url.href)).toEqual([`${api}LEI/13709/2018.json`]);
+});
+
+it('preserves partial citation results when one required upstream response fails', async () => {
+  const fetchMock = network({
+    [`${api}LEI/13709/2018.json`]: () => detail(),
+    [`${api}LEI/13710/2018.json`]: () => Response.json({ unexpected: {} }),
+    [`${api}LEI/13711/2018.json`]: () => Response.json({ DetalheDocumento: { documentos: '' } }),
+  });
+  failure(
+    await runToolContract(tools.lookupCitation, { citations: [] }),
+    JsonRpcErrorCode.InvalidParams,
+    'citations',
+  );
+  expect(fetchMock).not.toHaveBeenCalled();
+  success(
+    await runToolContract(tools.lookupCitation, {
+      citations: ['Lei 13709/2018', 'Lei 13710/2018', 'Lei 13711/2018'],
+    }),
+    {
+      results: [
+        { status: 'found', norm: { id } },
+        {
+          status: 'unavailable',
+          reason: 'upstream_response_invalid',
+          guidance: 'Retry this citation when the legal source is reachable.',
+        },
+        { status: 'not_found', reason: 'not_found' },
+      ],
+      unprocessed: [],
+    },
+  );
+});
+
+it('serves the original publication when consolidation is unavailable and retains provenance', async () => {
+  const fetchMock = network({
+    [`${api}${id}.json`]: () => detail(),
+    [planaltoUrl]: () => new Response('Página não encontrada', { status: 404 }),
+    [publicationUrl]: () =>
+      new Response(
+        '<div class="alert">Este texto não substitui o Diário Oficial.</div><html xmlns:o="urn:schemas-microsoft-com:office:office"><body><p class="Epigrafeparagrafo">Lei nº 13.709</p><p>Art. 1º Esta Lei dispõe sobre dados pessoais.</p></body></html>',
+      ),
+  });
+  const output = success(await runToolContract(tools.getText, { norm: id }), {
+    found: true,
+    kind: 'whole',
+    requested_version: 'consolidated',
+    served_version: 'as_published',
+    served_language: 'pt',
+    source: 'as_published',
+    publication_id: '27457354',
+    url: publicationUrl,
+    source_date: '2018-08-15',
+    source_date_basis: 'official_publication',
+    acts_after_source: {
+      status: 'known',
+      acts: [expect.objectContaining({ id: later.codnormaposterior, date_basis: 'signature' })],
+    },
+    notices: expect.arrayContaining([
+      'Consolidated text was unavailable. The original publication is served.',
+    ]),
+  });
+  expect(output).toHaveProperty(
+    'markdown',
+    expect.stringContaining('Esta Lei dispõe sobre dados pessoais.'),
+  );
+  expect(fetchMock.mock.calls.map(([url]) => url.href)).toEqual([
+    `${api}${id}.json`,
+    planaltoUrl,
+    publicationUrl,
+  ]);
+  success(await runToolContract(tools.getText, { norm: id, publication_id: '99' }), {
+    found: true,
+    kind: 'unavailable',
+    reason: 'publication_not_in_norm',
+    alternatives: [{ publication_id: '27457354', kind: 'PUB', has_text: true }],
+  });
+  failure(
+    await runToolContract(tools.getText, { norm: id, publication_id: '27457354', language: 'fr' }),
+    JsonRpcErrorCode.InvalidParams,
+    'differs from the explicit publication language',
+    'publication_language_conflict',
+  );
+});
+
+it('follows outline section IDs and preserves article requests beyond the selection cap', async () => {
+  const longText = 'A redação permanece disponível. '.repeat(800);
+  network({
+    [`${api}${id}.json`]: () => detail(),
+    [publicationUrl]: () =>
+      new Response(
+        `<html xmlns:o="urn:schemas-microsoft-com:office:office"><body><h1>CAPÍTULO I</h1><p>Art. 1º ${longText}</p><h1>CAPÍTULO II</h1><p>Art. 26 A redação deste artigo.</p><p>§ 1º O parágrafo nesta seção.</p><p>II - O inciso nesta seção.</p></body></html>`,
+      ),
+  });
+  const input = { norm: id, publication_id: '27457354' };
+  const outline = tools.getText.output.parse(
+    success(await runToolContract(tools.getText, input), {
+      kind: 'outline',
+      publication_id: '27457354',
+      sections: [
+        expect.objectContaining({ heading: 'CAPÍTULO I' }),
+        expect.objectContaining({ heading: 'CAPÍTULO II' }),
+      ],
+    }),
+  );
+  const section = outline.sections?.[1]?.id;
+  if (!section) throw new Error('Expected an ID for the second chapter');
+  success(await runToolContract(tools.getText, { ...input, sections: [section, 'stale-id'] }), {
+    kind: 'selected',
+    selections: [
+      {
+        input: section,
+        status: 'found',
+        markdown: expect.stringContaining('O inciso nesta seção.'),
+      },
+      {
+        input: 'stale-id',
+        status: 'not_found',
+        reason: expect.stringContaining('Request a new outline'),
+      },
+    ],
+  });
+  const address = 'Art. 26, § 1º, II';
+  const selection = tools.getText.output.parse(
+    success(
+      await runToolContract(tools.getText, {
+        ...input,
+        articles: [address, 'Art. 99', ...Array.from({ length: 8 }, () => address), 'Art. 1º'],
+      }),
+      { kind: 'selected', remaining_articles: ['Art. 1º'] },
+    ),
+  );
+  expect(selection.selections).toHaveLength(10);
+  expect(selection.selections?.[0]).toMatchObject({
+    input: address,
+    status: 'found',
+    address,
+    markdown: expect.stringContaining('O inciso nesta seção.'),
+  });
+  expect(selection.selections?.[1]).toMatchObject({ input: 'Art. 99', status: 'not_found' });
+});
+
+it('groups nested provisions by affected act in both directions and continues to a second page', async () => {
+  network({ [`${api}${id}.json`]: () => detail() });
+  const input = { norm: id, direction: 'both' as const, view: 'by_article' as const, limit: 1 };
+  const first = tools.getChanges.output.parse(
+    success(await runToolContract(tools.getChanges, input), {
+      found: true,
+      norm_id: id,
+      total: 3,
+      next_offset: 1,
+      rows: [
+        {
+          norm_id: '613730',
+          address: 'Art. 7º, I',
+          acts: [{ direction: 'changes', items: [{ action: 'Acréscimo' }] }],
+        },
+      ],
+    }),
+  );
+  expect(first.page_token).toEqual(expect.any(String));
+  success(
+    await runToolContract(tools.getChanges, { ...input, offset: 1, page_token: first.page_token }),
+    {
+      total: 3,
+      next_offset: 2,
+      rows: [
+        {
+          norm_id: id,
+          address: 'Art. 26, § 1º, II',
+          acts: [
+            {
+              direction: 'changed_by',
+              act_id: '30762959',
+              items: [
+                {
+                  action: 'Alteração',
+                  senado_address: 'Art. 26, § 1, Inciso 2',
+                  note: 'Redação provisória',
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+  );
+  success(await runToolContract(tools.getChanges, { ...input, date_from: '2020-01-01' }), {
+    total: 0,
+    rows: [],
+  });
+  failure(
+    await runToolContract(tools.getChanges, {
+      ...input,
+      date_from: '2020-01-01',
+      date_to: '2019-12-31',
+    }),
+    JsonRpcErrorCode.InvalidParams,
+    'start date must be on or before',
+    'invalid_range',
+  );
+});
+
+it('pages reference vocabularies with provenance and rejects a token from another topic', async () => {
+  const fetchMock = network({});
+  const first = tools.listReference.output.parse(
+    success(await runToolContract(tools.listReference, { topic: 'types', limit: 1 }), {
+      topic: 'types',
+      snapshot: { source: 'bundle', observed_at: expect.any(String) },
+      next_offset: 1,
+      rows: [{ code: '18', sigla: 'ACD', parent_code: '412' }],
+    }),
+  );
+  expect(first.page_token).toEqual(expect.any(String));
+  const next = { offset: 1, limit: 1, page_token: first.page_token };
+  success(await runToolContract(tools.listReference, { topic: 'types', ...next }), {
+    next_offset: 2,
+    rows: [{ code: '36606984', sigla: 'ACG' }],
+  });
+  failure(
+    await runToolContract(tools.listReference, { topic: 'actions', ...next }),
+    JsonRpcErrorCode.Conflict,
+    'Restart at offset 0',
+    'page_changed',
+  );
+  success(await runToolContract(tools.listReference, { topic: 'publications', limit: 200 }), {
+    rows: expect.arrayContaining([
+      expect.objectContaining({ sigla: 'PUB', version: 'as_published' }),
+      expect.objectContaining({ sigla: 'ATMVATRA', version: 'translation' }),
+    ]),
+  });
+  success(await runToolContract(tools.listReference, { topic: 'actions', limit: 200 }), {
+    rows: expect.arrayContaining([
+      expect.objectContaining({ label: 'Revogação', changes_text: true }),
+    ]),
+  });
+  success(await runToolContract(tools.listReference, { topic: 'relations', offset: 9999 }), {
+    offset: 9999,
+    rows: [],
+  });
+  success(await runToolContract(tools.listReference, {}), {
+    topic: 'overview',
+    overview: { coverage: { ready: false }, type_note: expect.stringContaining('ADCon') },
+    rows: [],
+  });
+  expect(fetchMock).not.toHaveBeenCalled();
+});
