@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-plugin-manifest.json",
+  "name": "brazil-legislation-mcp-server",
+  "version": "0.1.0",
+  "description": "Search Brazilian federal legislation, read legal texts, and trace amendments via MCP. STDIO or Streamable HTTP.",
+  "author": {
+    "name": "Casey Hand",
+    "email": "casey@caseyjhand.com",
+    "url": "https://caseyjhand.com"
+  },
+  "homepage": "https://github.com/cyanheads/brazil-legislation-mcp-server#readme",
+  "repository": "https://github.com/cyanheads/brazil-legislation-mcp-server",
+  "license": "Apache-2.0",
+  "keywords": ["mcp", "mcp-server", "model-context-protocol", "brazil", "legislation", "legal-research", "stdio", "streamable-http", "ai-agents", "ai-tools", "typescript", "cyanheads"],
+  "mcpServers": {
+    "brazil-legislation-mcp-server": {
+      "command": "npx",
+      "args": ["-y", "@cyanheads/brazil-legislation-mcp-server"],
+      "env": {
+        "MCP_TRANSPORT_TYPE": "stdio"
+      }
+    }
+  }
+}
