@@ -149,18 +149,13 @@ export function parseSenadoText(html: string, url: string): ParsedText | undefin
     .toArray()
     .map((node) => compact(before(node).text()))
     .find((value) => /texto não substitui.*diário oficial/i.test(value));
-  const parsed = parseText(document, url, false);
+  const parsed = parseText(load(document), url, false);
   if (notice) parsed.notices.unshift(notice);
   return parsed.blocks.length ? parsed : undefined;
 }
 
-/** Retain active wording and optionally show struck wording as <del> markup. */
-export function parsePlanaltoText(html: string, url: string, historical: boolean): ParsedText {
-  return parseText(html, url, historical);
-}
-
-function parseText(html: string, url: string, historical: boolean): ParsedText {
-  const $ = load(html);
+/** Remove ignored nodes from the parsed document, retaining struck text when historical is set. */
+export function parseText($: CheerioAPI, url: string, historical: boolean): ParsedText {
   $('body').find(ignored).remove();
   const blocks: TextBlock[] = [];
   const notices: string[] = [];

@@ -4,7 +4,7 @@ import { McpError } from '@cyanheads/mcp-ts-core/errors';
 import { load } from 'cheerio';
 import { request } from '../senado/request.js';
 import type { NormRecord } from '../senado/types.js';
-import { parsePlanaltoText } from './parse-text.js';
+import { parseText } from './parse-text.js';
 
 const root = 'https://www.planalto.gov.br/ccivil_03/';
 const exception = new Map([
@@ -149,7 +149,7 @@ export async function readPlanalto(
         notes.push(`Planalto candidate /${path} did not attest the requested norm identity.`);
         continue;
       }
-      const parsed = parsePlanaltoText(html, source.url, superseded);
+      const parsed = parseText($, source.url, superseded);
       if (!parsed.blocks.some((block) => block.provision?.components[0]?.kind === 'article')) {
         notes.push(`Planalto candidate /${path} has no recognizable legal article structure.`);
         continue;

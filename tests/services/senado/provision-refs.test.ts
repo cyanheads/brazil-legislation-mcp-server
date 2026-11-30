@@ -155,7 +155,7 @@ it('adds missing provisions and reference-only acts once, preserving raw labels 
   if (content?.type !== 'text') throw new Error('Expected JSON text content.');
   expect(JSON.parse(content.text)).toEqual(JSON.parse(JSON.stringify(result.structuredContent)));
 
-  const filter = { norm: fixture.id, view: 'by_article', actions: ['Acréscimo'] };
+  const filter = { norm: fixture.id, view: 'by_article' as const, actions: ['Acréscimo'] };
   const grouped = await runToolContract(getChanges, { ...filter, limit: 201 });
   expect(grouped.structuredContent).toMatchObject({
     total: 1,

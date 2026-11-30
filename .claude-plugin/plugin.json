@@ -11,14 +11,23 @@
   "homepage": "https://github.com/cyanheads/brazil-legislation-mcp-server#readme",
   "repository": "https://github.com/cyanheads/brazil-legislation-mcp-server",
   "license": "Apache-2.0",
-  "keywords": ["mcp", "mcp-server", "model-context-protocol", "brazil", "legislation", "legal-research", "stdio", "streamable-http", "ai-agents", "ai-tools", "typescript", "cyanheads"],
+  "keywords": ["mcp", "mcp-server", "model-context-protocol", "brazil", "legislation", "legal-research", "stdio", "streamable-http", "ai-agents", "ai-tools", "typescript", "bun", "cyanheads"],
   "mcpServers": {
     "brazil-legislation-mcp-server": {
       "command": "npx",
       "args": ["-y", "@cyanheads/brazil-legislation-mcp-server"],
       "env": {
-        "MCP_TRANSPORT_TYPE": "stdio"
+        "MCP_TRANSPORT_TYPE": "stdio",
+        "BRLAW_DATA_DIR": "${user_config.BRLAW_DATA_DIR}"
       }
+    }
+  },
+  "userConfig": {
+    "BRLAW_DATA_DIR": {
+      "type": "string",
+      "title": "Legislation data directory",
+      "description": "Writable directory for the local index and reference data. Defaults to the per-user app data directory.",
+      "default": ""
     }
   }
 }

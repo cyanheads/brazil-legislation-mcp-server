@@ -15,6 +15,7 @@ function fold(value: string) {
   return value
     .normalize('NFD')
     .replace(/\p{M}+/gu, '')
+    .replace(/\s+/gu, ' ')
     .trim()
     .toLowerCase();
 }
@@ -80,7 +81,7 @@ function calendarDate(day: string, month: number, year: string) {
     : undefined;
 }
 function writtenDate(value: string) {
-  const full = /^(\d{1,2})\s+de\s+([a-z]+)\s+de\s+(\d{4})$/u.exec(value);
+  const full = /^(\d{1,2}) de ([a-z]+) de (\d{4})$/u.exec(value);
   if (full?.[1] && full[2] && full[3])
     return calendarDate(full[1], monthNames.indexOf(full[2]) + 1, full[3]);
   const numeric = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/u.exec(value);
@@ -120,7 +121,7 @@ function parseSelector(selector: string, allowId: boolean): Parsed {
   if (/^\d+$/u.test(value))
     return allowId ? { kind: 'id', id: value } : { kind: 'invalid', reason: 'missing_type' };
   if (value.startsWith('urn:')) {
-    if (!/^urn:lex:br:[\p{L}\p{N}.;_:-]+$/iu.test(selector))
+    if (!/^urn:lex:br[:;][\p{L}\p{N}.;_:-]+$/iu.test(selector))
       return { kind: 'invalid', reason: 'invalid_urn' };
     return {
       kind: 'urn',
@@ -140,29 +141,36 @@ function parseSelector(selector: string, allowId: boolean): Parsed {
   const tail = value
     .slice(label.length)
     .trim()
-    .replace(/^n(?:[.º°o]*|umero)\s*(?=\d)/u, '');
-  const unnumbered =
-    /^(?:sem numero,?\s+)?de\s+(.+?)(?:\s*[,;]\s*(?:seq(?:uencia)?\.?\s*)(\d+))?$/u.exec(tail);
-  if (unnumbered?.[1]) {
-    const date = writtenDate(unnumbered[1]);
+    .replace(/^n(?:[.º°o]*|umero) ?(?=\d)/u, '');
+  const unnumbered = /^(?:sem numero,? )?de /u.exec(tail);
+  if (unnumbered) {
+    const dated = tail.slice(unnumbered[0].length);
+    const delimiter = dated.search(/[,;]/u);
+    const date = writtenDate(delimiter < 0 ? dated : dated.slice(0, delimiter).trimEnd());
+    const sequence =
+      delimiter < 0
+        ? undefined
+        : /^[,;] ?seq(?:uencia)?\.? ?(\d+)$/u.exec(dated.slice(delimiter))?.[1];
+    if (delimiter >= 0 && sequence === undefined)
+      return { kind: 'invalid', reason: 'invalid_date' };
     return date
       ? {
           kind: 'citation',
           type,
           date,
-          ...(unnumbered[2] && { sequence: normalizeNumber(unnumbered[2]) }),
+          ...(sequence && { sequence: normalizeNumber(sequence) }),
         }
       : { kind: 'invalid', reason: 'invalid_date' };
   }
-  const numbered = /^(\d{1,3}(?:\.\d{3})+|\d+)(?:\s*\/\s*(\d{2}|\d{4})|\s*,?\s+de\s+(.+))?$/u.exec(
-    tail,
-  );
-  if (!numbered?.[1])
-    return /^\d|^n[º°.]/u.test(tail)
+  const numbered = /^(?:\d{1,3}(?:\.\d{3})+|\d+)/u.exec(tail)?.[0];
+  if (!numbered)
+    return /^n[º°.]/u.test(tail)
       ? { kind: 'invalid', reason: 'invalid_citation' }
       : { kind: 'nickname', nickname: selector };
-  const number = normalizeNumber(numbered[1]);
-  const year = numbered[2];
+  const number = normalizeNumber(numbered);
+  const suffix = tail.slice(numbered.length);
+  if (!suffix) return { kind: 'citation', type, number };
+  const year = /^ ?\/ ?(\d{2}|\d{4})$/u.exec(suffix)?.[1];
   if (year)
     return {
       kind: 'citation',
@@ -170,8 +178,9 @@ function parseSelector(selector: string, allowId: boolean): Parsed {
       number,
       years: candidateYears(year),
     };
-  if (!numbered[3]) return { kind: 'citation', type, number };
-  const date = writtenDate(numbered[3]);
+  const dateStart = /^ ?, de |^ de /u.exec(suffix);
+  if (!dateStart) return { kind: 'invalid', reason: 'invalid_citation' };
+  const date = writtenDate(suffix.slice(dateStart[0].length));
   return date
     ? { kind: 'citation', type, number, date, years: [Number(date.slice(0, 4))] }
     : { kind: 'invalid', reason: 'invalid_date' };
@@ -297,13 +306,19 @@ async function resolveCandidates(
 
 /** A trailing provision belongs to the citation only when its whole address parses. */
 function parseRequest(selector: string, allowId: boolean) {
-  const match = /(?:[,;]\s*|\s+)(?=(?:art(?:igo|icle)?\.?\s*\d|anexo\s+\w))/iu.exec(selector);
-  const provision = match && parseProvision(selector.slice(match.index + match[0].length));
-  const parsed = parseSelector(
-    (provision && match ? selector.slice(0, match.index) : selector).trim(),
-    allowId,
-  );
-  return { parsed, ...(provision && { provision: provision.address }) };
+  const provisionStart = /art(?:igo|icle)?\.?\s*\d|anexo\s+\w/iuy;
+  for (const match of selector.matchAll(/[,;]\s*|\s+/gu)) {
+    provisionStart.lastIndex = match.index + match[0].length;
+    if (!provisionStart.test(selector)) continue;
+    const provision = parseProvision(selector.slice(match.index + match[0].length));
+    if (provision)
+      return {
+        parsed: parseSelector(selector.slice(0, match.index).trim(), allowId),
+        provision: provision.address,
+      };
+    break;
+  }
+  return { parsed: parseSelector(selector.trim(), allowId) };
 }
 
 /** Resolve one selector and keep its provision separate from the norm identity. */

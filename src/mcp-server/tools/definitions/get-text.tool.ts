@@ -157,7 +157,16 @@ export const getText = tool('brlaw_get_text', {
             markdown: z
               .string()
               .optional()
-              .describe('Official text reformatted as Markdown when found.'),
+              .describe(
+                'Official text reformatted as Markdown for a found provision or first occurrence of a section.',
+              ),
+            same_as_selection: z
+              .int()
+              .positive()
+              .optional()
+              .describe(
+                'One-based position in selections containing the Markdown for this repeated section ID.',
+              ),
             address: z.string().optional().describe('Resolved provision address when identified.'),
             reason: z
               .string()

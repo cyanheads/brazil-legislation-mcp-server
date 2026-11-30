@@ -23,6 +23,7 @@
     "ai-agents",
     "ai-tools",
     "typescript",
+    "bun",
     "cyanheads"
   ]
 }

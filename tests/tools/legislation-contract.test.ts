@@ -295,6 +295,56 @@ it('returns a classified error when the required Senado detail fails', async () 
   );
 });
 
+it('keeps publication and relation records when Senado supplies unusable official links', async () => {
+  const record = norm();
+  const publication = record.publicacoes.publicacao;
+  network({
+    [`${api}${id}.json`]: () =>
+      detail({
+        ...record,
+        publicacoes: {
+          publicacao: [
+            publication,
+            { ...publication, id: '2', urlPubOficial: 'mailto:publication@example.org' },
+            { ...publication, id: '3', urlPubOficial: 'https://reader@example.org/edition' },
+            { ...publication, id: '4', urlPubOficial: ' ' },
+            { ...publication, id: '5', urlPubOficial: null },
+          ],
+        },
+        vides: {
+          vide: { ...later, pagina: '42', urlPubOficial: 'editions/42' },
+        },
+        edivs: {
+          ediv: { ...earlier, urlPubOficial: 'http://www.in.gov.br/edition/7' },
+        },
+      }),
+  });
+  const normOutput = success(await runToolContract(tools.getNorm, { norm: id }), {
+    found: true,
+    publications: [
+      { publication_id: publication.id, official_url: 'https://www.in.gov.br/' },
+      { publication_id: '2' },
+      { publication_id: '3' },
+      { publication_id: '4' },
+      { publication_id: '5' },
+    ],
+  });
+  for (const index of [1, 2, 3, 4]) {
+    expect(normOutput).not.toHaveProperty(`publications.${index}.official_url`);
+  }
+  for (const direction of ['changed_by', 'changes'] as const) {
+    const changesOutput = success(
+      await runToolContract(tools.getChanges, { norm: id, direction }),
+      {},
+    );
+    const expected =
+      direction === 'changed_by'
+        ? { page: '42' }
+        : { official_url: 'http://www.in.gov.br/edition/7' };
+    expect(changesOutput).toHaveProperty('rows.0.publication', expected);
+  }
+});
+
 it('keeps a second-page LexML doctrine row with its provision, edition and source link', async () => {
   const lexUrl = `https://www.lexml.gov.br/urn/${urn}`;
   network({
@@ -340,7 +390,7 @@ it('keeps a second-page LexML doctrine row with its provision, edition and sourc
 
 it('preserves in-order batch results, resolution guidance, and unprocessed citations', async () => {
   vi.setSystemTime(new Date('2026-11-30T12:00:00Z'));
-  const outside = 'urn:lex:br:sao.paulo:lei:2018-08-14;13709';
+  const outside = 'urn:lex:br;sao.paulo:estadual:lei:2011-12-26;14662';
   const citation = 'Lei 13.709/2018, Art. 26, § 1º, II';
   const fetchMock = network({
     [`${api}LEI/13709/2018.json`]: () => detail(),
@@ -448,6 +498,23 @@ it('canonicalizes zero-padded norm numbers when matching live detail', async () 
   success(await runToolContract(tools.lookupCitation, { citations: [input] }), {
     results: [
       { input, status: 'found', parsed: { number: '13709' }, norm: { id, number: '13709' } },
+    ],
+  });
+  expect(fetchMock.mock.calls.map(([url]) => url.href)).toEqual([`${api}LEI/13709/2018.json`]);
+});
+
+it('accepts whitespace between typed citation tokens and a trailing provision', async () => {
+  const input = 'Lei\tnúmero 13.709 ,\n de 14 de agosto de 2018;\tArt. 26, § 1º, II';
+  const fetchMock = network({ [`${api}LEI/13709/2018.json`]: () => detail() });
+  success(await runToolContract(tools.lookupCitation, { citations: [input] }), {
+    results: [
+      {
+        input,
+        status: 'found',
+        parsed: { number: '13709', date: '2018-08-14' },
+        provision: 'Art. 26, § 1º, II',
+        norm: { id },
+      },
     ],
   });
   expect(fetchMock.mock.calls.map(([url]) => url.href)).toEqual([`${api}LEI/13709/2018.json`]);
@@ -630,7 +697,7 @@ it('follows outline section IDs and preserves article requests beyond the select
     [`${api}${id}.json`]: () => detail(),
     [publicationUrl]: () =>
       new Response(
-        `<html xmlns:o="urn:schemas-microsoft-com:office:office"><body><h1>CAPÍTULO I</h1><p>Art. 1º ${longText}</p><h1>CAPÍTULO II</h1><p>Art. 26 A redação deste artigo.</p><p>§ 1º O parágrafo nesta seção.</p><p>II - O inciso nesta seção.</p></body></html>`,
+        `<html xmlns:o="urn:schemas-microsoft-com:office:office"><body><h1>CAPÍTULO I</h1><p>Art. 1º ${longText}</p><h1>CAPÍTULO II</h1><p>Art. 25 Outra matéria.</p><h2>Seção I</h2><p>Art. 26 A redação deste artigo.</p><p>§ 1º O parágrafo nesta seção.</p><p>II - O inciso nesta seção.</p><h1>CAPÍTULO III</h1><p>Art. 27 Próxima matéria.</p></body></html>`,
       ),
   });
   const input = { norm: id, publication_id: '27457354' };
@@ -640,27 +707,59 @@ it('follows outline section IDs and preserves article requests beyond the select
       publication_id: '27457354',
       sections: [
         expect.objectContaining({ heading: 'CAPÍTULO I' }),
-        expect.objectContaining({ heading: 'CAPÍTULO II' }),
+        expect.objectContaining({
+          heading: 'CAPÍTULO II',
+          id: '7ae26210582619ec-2',
+          articles: { first: 'Art. 25', last: 'Art. 26' },
+        }),
+        expect.objectContaining({
+          heading: 'Seção I',
+          articles: { first: 'Art. 26', last: 'Art. 26' },
+        }),
+        expect.objectContaining({ heading: 'CAPÍTULO III' }),
       ],
     }),
   );
   const section = outline.sections?.[1]?.id;
-  if (!section) throw new Error('Expected an ID for the second chapter');
-  success(await runToolContract(tools.getText, { ...input, sections: [section, 'stale-id'] }), {
-    kind: 'selected',
-    selections: [
+  const nested = outline.sections?.[2]?.id;
+  if (!section || !nested) throw new Error('Expected IDs for the chapter and its subsection');
+  const selected = tools.getText.output.parse(
+    success(
+      await runToolContract(tools.getText, {
+        ...input,
+        sections: [section, nested, 'stale-id', section],
+      }),
       {
-        input: section,
-        status: 'found',
-        markdown: expect.stringContaining('O inciso nesta seção.'),
+        kind: 'selected',
+        selections: [
+          {
+            input: section,
+            status: 'found',
+            markdown: expect.stringContaining('O inciso nesta seção.'),
+          },
+          {
+            input: nested,
+            status: 'found',
+            markdown: expect.stringContaining('O inciso nesta seção.'),
+          },
+          {
+            input: 'stale-id',
+            status: 'not_found',
+            reason: expect.stringContaining('Request a new outline'),
+          },
+          { input: section, status: 'found', same_as_selection: 1 },
+        ],
       },
-      {
-        input: 'stale-id',
-        status: 'not_found',
-        reason: expect.stringContaining('Request a new outline'),
-      },
-    ],
-  });
+    ),
+  );
+  const chapter = selected.selections?.[0]?.markdown;
+  const subsection = selected.selections?.[1]?.markdown;
+  expect(chapter).toContain('Outra matéria.');
+  expect(chapter).not.toContain('Próxima matéria.');
+  expect(subsection).not.toContain('Outra matéria.');
+  expect(chapter?.length).toBe(outline.sections?.[1]?.estimated_characters);
+  expect(subsection?.length).toBe(outline.sections?.[2]?.estimated_characters);
+  expect(selected.selections?.[3]).not.toHaveProperty('markdown');
   const address = 'Art. 26, § 1º, II';
   const selection = tools.getText.output.parse(
     success(

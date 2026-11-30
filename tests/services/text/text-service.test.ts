@@ -1,7 +1,8 @@
 /** @fileoverview Text normalization and fallback through the official source boundaries. */
+import { load } from 'cheerio';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { NormRecord } from '@/services/senado/types.js';
-import { parsePlanaltoText, parseSenadoText } from '@/services/text/parse-text.js';
+import { parseSenadoText, parseText } from '@/services/text/parse-text.js';
 import { readPlanalto } from '@/services/text/planalto.js';
 import { readText } from '@/services/text/text-service.js';
 
@@ -103,11 +104,11 @@ it('keeps active wording in mixed Planalto paragraphs and marks historical text 
   const html = `<p>Art. 1º Texto ativo. <strike>Redação antiga.</strike> (Redação dada pela lei.)</p>
   <p style="text-decoration: line-through">Art. 2º Antiga.</p><p>Art. 2º Atual.</p>
   <p>Este texto não substitui o publicado no DOU.</p>`;
-  const active = parsePlanaltoText(html, portal, false);
+  const active = parseText(load(html), portal, false);
   expect(active.blocks[0]?.markdown).toBe('Art. 1º Texto ativo.  (Redação dada pela lei.)');
   expect(active.blocks.map(({ markdown }) => markdown).join(' ')).not.toContain('Antiga');
   expect(active.notices).toEqual(['Este texto não substitui o publicado no DOU.']);
-  const historical = parsePlanaltoText(html, portal, true);
+  const historical = parseText(load(html), portal, true);
   expect(historical.blocks[0]?.markdown).toContain('<del>Redação antiga.</del>');
   expect(historical.blocks[1]).toMatchObject({
     markdown: '<del>Art. 2º Antiga.</del>',

@@ -89,6 +89,7 @@ type Alternative = Pick<
 };
 type Selection =
   | { input: string; status: 'found'; markdown: string; address?: string }
+  | { input: string; status: 'found'; same_as_selection: number }
   | {
       input: string;
       status: 'revoked';
@@ -133,24 +134,23 @@ function sourceOf(kind: string): Source {
   return 'publication';
 }
 
-function versionOf(source: Source): Version {
-  if (source === 'as_published' || source === 'publication') return source;
-  return 'consolidated';
+function publicationVersion(source: Source): Version {
+  return source === 'as_published' || source === 'publication' ? source : 'consolidated';
 }
 
-function selectedRecordDate(entry: Publication): string | undefined {
-  const source = sourceOf(entry.kind);
-  if (source === 'as_published' || source === 'publication') return entry.date;
-  return entry.record_updated_at;
+function selectedRecordDate(entry: Publication, version: Version): string | undefined {
+  return version === 'consolidated' ? entry.record_updated_at : entry.date;
 }
 
 function selectedPublication(record: NormRecord, kind: string, language: Language) {
+  const version = publicationVersion(sourceOf(kind));
   return record.publications
     .filter((entry) => entry.kind === kind && languageOf(entry) === language)
     .sort(
       (a, b) =>
-        (selectedRecordDate(b) ?? '').localeCompare(selectedRecordDate(a) ?? '') ||
-        publicationOrder.compare(a.publication_id, b.publication_id),
+        (selectedRecordDate(b, version) ?? '').localeCompare(
+          selectedRecordDate(a, version) ?? '',
+        ) || publicationOrder.compare(a.publication_id, b.publication_id),
     );
 }
 
@@ -182,11 +182,12 @@ async function fromPublication(
     return undefined;
   }
   const source = sourceOf(entry.kind);
-  const sourceDate = selectedRecordDate(entry)?.slice(0, 10);
+  const version = publicationVersion(source);
+  const sourceDate = selectedRecordDate(entry, version)?.slice(0, 10);
   return {
     parsed,
     source,
-    served_version: versionOf(source),
+    served_version: version,
     served_language: languageOf(entry),
     url: body.url,
     publication_id: id,
@@ -194,9 +195,7 @@ async function fromPublication(
     ...(sourceDate && {
       source_date: sourceDate,
       source_date_basis:
-        source === 'as_published' || source === 'publication'
-          ? 'official_publication'
-          : 'senado_publication_record',
+        version === 'consolidated' ? 'senado_publication_record' : 'official_publication',
     }),
   };
 }
@@ -253,68 +252,91 @@ function render(blocks: TextBlock[]): string {
   return blocks.map((block) => block.markdown).join('\n\n');
 }
 
-function outline(source: Omit<TextSource, 'parsed'>, blocks: TextBlock[], markdown: string) {
-  const revision = createHash('sha256')
-    .update(JSON.stringify([source.url, source.publication_id, source.source_date, markdown]))
-    .digest('hex')
-    .slice(0, 16);
-  const starts: number[] = [0];
-  for (let i = 1; i < blocks.length; i++) {
-    const block = blocks[i];
-    if (block?.heading) starts.push(i);
+function outline(source: Omit<TextSource, 'parsed'>, blocks: TextBlock[]) {
+  // Hash the same JSON tuple as the whole Markdown without assembling it.
+  const identity = JSON.stringify([source.url, source.publication_id, source.source_date]);
+  const hash = createHash('sha256').update(`${identity.slice(0, -1)},"`);
+  const ranges: { start: number; end: number; section: Omit<Section, 'id'> }[] = [];
+  const pending: {
+    level: number;
+    offset: number;
+    firstArticle: number;
+    range: (typeof ranges)[number];
+  }[] = [];
+  const articles: string[] = [];
+  let offset = 0;
+  function close(end: number, nextLevel: number) {
+    let open = pending.at(-1);
+    while (open && open.level >= nextLevel) {
+      pending.pop();
+      const { range } = open;
+      range.end = end;
+      range.section.estimated_characters = Math.max(0, offset - open.offset - 2);
+      const first = articles[open.firstArticle];
+      const last = articles.at(-1);
+      if (first && last) {
+        range.section.articles = { first, last };
+        if (open.level === Infinity) range.section.heading = `Provisions from ${first}`;
+      }
+      open = pending.at(-1);
+    }
   }
-  return starts.map((start, index) => {
-    const heading = blocks[start]?.heading;
-    const end = heading
-      ? starts
-          .slice(index + 1)
-          .find((position) => (blocks[position]?.heading?.level ?? 6) <= heading.level)
-      : starts[index + 1];
-    const rows = blocks.slice(start, end);
-    const articles = rows.flatMap(({ provision, superseded }) =>
-      !superseded &&
+  for (const [index, block] of blocks.entries()) {
+    const heading = block.heading;
+    if (index === 0 || heading) {
+      const level = heading?.level ?? Infinity;
+      close(index, level);
+      const range = {
+        start: index,
+        end: blocks.length,
+        section: { heading: heading?.label ?? 'Ungrouped text', estimated_characters: 0 },
+      };
+      ranges.push(range);
+      pending.push({ level, offset, firstArticle: articles.length, range });
+    }
+    const provision = block.provision;
+    if (
+      !block.superseded &&
       provision?.components[0]?.kind === 'article' &&
       provision.components.length === 1
-        ? [provision.address]
-        : [],
-    );
-    const first = articles[0];
-    const last = articles.at(-1);
-    const text = render(rows);
-    const section: Section = {
-      id: `${revision}-${index + 1}`,
-      heading: rows[0]?.heading?.label ?? (first ? `Provisions from ${first}` : 'Ungrouped text'),
-      ...(first && last && { articles: { first, last } }),
-      estimated_characters: text.length,
-    };
-    return { section, text };
-  });
+    )
+      articles.push(provision.address);
+    offset += block.markdown.length + 2;
+    if (index > 0) hash.update('\\n\\n');
+    hash.update(JSON.stringify(block.markdown).slice(1, -1));
+  }
+  close(blocks.length, -Infinity);
+  const revision = hash.update('"]').digest('hex').slice(0, 16);
+  return ranges.map(({ start, end, section }, index) => ({
+    start,
+    end,
+    section: { ...section, id: `${revision}-${index + 1}` },
+  }));
 }
 
 function isMainScope(scope: string | undefined) {
   return scope === 'CF' || scope === 'TEXTO PRINCIPAL';
 }
 
-function sameAddress(requested: ProvisionAddress, actual: ProvisionAddress) {
-  const main = isMainScope(requested.scope);
-  if (main ? actual.scope : requested.scope && requested.scope !== actual.scope) return false;
-  const components = requested.components.filter((part) => part.kind !== 'caput');
-  return (
-    components.length === actual.components.length &&
-    components.every(
-      (part, i) =>
-        part.kind === actual.components[i]?.kind && part.value === actual.components[i]?.value,
-    )
-  );
-}
-
 function selectArticle(record: NormRecord, input: string, source: TextSource): Selection {
   const wanted = parseProvision(input);
   if (!wanted)
     return { input, status: 'not_found', reason: 'The provision address was not recognized.' };
+  const main = isMainScope(wanted.scope);
+  const components = wanted.components.filter((part) => part.kind !== 'caput');
+  const sameAddress = (actual: ProvisionAddress) => {
+    if (main ? actual.scope : wanted.scope && wanted.scope !== actual.scope) return false;
+    return (
+      components.length === actual.components.length &&
+      components.every(
+        (part, i) =>
+          part.kind === actual.components[i]?.kind && part.value === actual.components[i]?.value,
+      )
+    );
+  };
   const blocks = source.parsed.blocks;
   const printed = blocks.flatMap((block, index) =>
-    block.provision && sameAddress(wanted, block.provision)
+    block.provision && sameAddress(block.provision)
       ? [{ index, address: block.provision, superseded: block.superseded }]
       : [],
   );
@@ -322,9 +344,7 @@ function selectArticle(record: NormRecord, input: string, source: TextSource): S
   const matches = active.length ? active : printed;
   const match = matches[0];
   if (!match) {
-    const address = isMainScope(wanted.scope)
-      ? formatProvision(wanted.components).address
-      : wanted.address;
+    const address = main ? formatProvision(wanted.components).address : wanted.address;
     const evidence =
       source.served_version === 'consolidated' &&
       source.served_language === 'pt' &&
@@ -456,29 +476,37 @@ export async function readText(
       ...(remaining.length && { remaining_articles: remaining }),
     };
   }
-  const markdown = render(parsed.blocks);
-  if (!input.sections && markdown.length <= wholeCharacters)
-    return { ...served, kind: 'whole', markdown };
-  const sections = outline(source, parsed.blocks, markdown);
+  const characters = parsed.blocks.reduce((sum, block) => sum + block.markdown.length + 2, -2);
+  if (!input.sections && characters <= wholeCharacters)
+    return { ...served, kind: 'whole', markdown: render(parsed.blocks) };
+  const sections = outline(source, parsed.blocks);
   if (!input.sections) {
     served.notices.push(
       `Text exceeds ${wholeCharacters.toLocaleString('en-US')} characters. Pass section IDs or provision addresses to read selected text.`,
     );
     return { ...served, kind: 'outline', sections: sections.map((row) => row.section) };
   }
-  const byId = new Map(sections.map((row) => [row.section.id, row.text]));
+  const byId = new Map(sections.map((row) => [row.section.id, row]));
+  const selected = new Map<string, number>();
   return {
     ...served,
     kind: 'selected',
-    selections: input.sections.map((input) => {
-      const markdown = byId.get(input);
-      return markdown === undefined
-        ? {
-            input,
-            status: 'not_found',
-            reason: 'Request a new outline for the served source and use one of its section IDs.',
-          }
-        : { input, status: 'found', markdown };
+    selections: input.sections.map((input, index) => {
+      const range = byId.get(input);
+      if (!range)
+        return {
+          input,
+          status: 'not_found',
+          reason: 'Request a new outline for the served source and use one of its section IDs.',
+        };
+      const first = selected.get(input);
+      if (first !== undefined) return { input, status: 'found', same_as_selection: first };
+      selected.set(input, index + 1);
+      return {
+        input,
+        status: 'found',
+        markdown: render(parsed.blocks.slice(range.start, range.end)),
+      };
     }),
   };
 }

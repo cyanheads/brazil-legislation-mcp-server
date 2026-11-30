@@ -10,16 +10,16 @@
   "homepage": "https://github.com/cyanheads/brazil-legislation-mcp-server#readme",
   "repository": "https://github.com/cyanheads/brazil-legislation-mcp-server",
   "license": "Apache-2.0",
-  "keywords": ["mcp", "mcp-server", "model-context-protocol", "brazil", "legislation", "legal-research", "stdio", "streamable-http", "ai-agents", "ai-tools", "typescript", "cyanheads"],
+  "keywords": ["mcp", "mcp-server", "model-context-protocol", "brazil", "legislation", "legal-research", "stdio", "streamable-http", "ai-agents", "ai-tools", "typescript", "bun", "cyanheads"],
   "mcpServers": "./.codex-plugin/mcp.json",
   "interface": {
     "displayName": "brazil-legislation-mcp-server",
     "shortDescription": "Search Brazilian federal legislation, read legal texts, and trace amendments via MCP. STDIO or Streamable HTTP.",
-    "longDescription": "Search Brazilian federal legislation, read legal texts, and trace amendments via MCP. STDIO or Streamable HTTP.",
+    "longDescription": "Search Portuguese summaries and nicknames in the Senado Federal catalog or resolve a known citation. Read original publications, available compilations and translations, and trace recorded amendments to individual provisions. Results include official sources and report when an edition or its date is unavailable.",
     "developerName": "cyanheads",
     "category": "research",
     "capabilities": ["Read"],
     "websiteURL": "https://github.com/cyanheads/brazil-legislation-mcp-server",
-    "defaultPrompt": []
+    "defaultPrompt": ["Find Lei 13.709/2018 (LGPD), read Article 26, § 1º, II, and cite the served edition and any later recorded changes."]
   }
 }

@@ -18,6 +18,12 @@
 /node_modules/.vitest-cache/
 /logs/
 /.cache/
+/.mirror/
+/.storage/
+/data/
+/.mcp.json
+/*.sqlite*
+/*.sqlite3*
 /.github/
 /.vscode/
 /.claude-plugin/

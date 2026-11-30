@@ -7,6 +7,11 @@ const text = optional(nonblank);
 const date = optional(dateSigned);
 const id = optional(digits);
 const timestamp = optional(z.iso.datetime({ offset: true }));
+const officialUrl = z.preprocess((value) => {
+  if (typeof value !== 'string' || !/^https?:\/\//iu.test(value.trim())) return;
+  const url = URL.parse(value.trim());
+  return url && !url.username && !url.password ? url.href : undefined;
+}, z.string().optional());
 
 /** Publication portal URL using validated numeric record and binary identifiers. */
 export function publicationUrl(normId: string, binaryId: string): string {
@@ -26,7 +31,7 @@ export const publications = collection(
     data: date,
     pagina: text,
     coluna: text,
-    urlPubOficial: text,
+    urlPubOficial: officialUrl,
     dataAtualizacao: timestamp,
     mime: text,
   }),
@@ -91,7 +96,7 @@ const relationMetadata = z.object({
   nomePub: text,
   pagina: text,
   coluna: text,
-  urlPubOficial: text,
+  urlPubOficial: officialUrl,
   docComplementar: id,
   nomeDocComplementar: text,
 });
