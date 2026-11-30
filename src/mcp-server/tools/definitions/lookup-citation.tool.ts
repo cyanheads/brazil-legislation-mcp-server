@@ -1,23 +1,13 @@
 /** @fileoverview Resolves Brazilian legal citations and extracts trailing provision addresses. */
 import { tool, z } from '@cyanheads/mcp-ts-core';
-import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { lookupCitations } from '../../../domain/citations/resolve.js';
 import { normSummarySchema } from '../../../services/senado/types.js';
 import { annotations, fields, jsonContent, lexmlResult, missFields } from '../contracts.js';
 
 export const lookupCitation = tool('brlaw_lookup_citation', {
   description:
-    'Resolve Portuguese legal citations, nicknames and LexML URNs in input order. Use the returned Senado ID and provision with brlaw_get_text. A non-federal URN can return LexML metadata only.',
+    'Resolve Portuguese legal citations, nicknames and LexML URNs in input order. Indexed summaries include coverage. Use the returned Senado ID and provision with brlaw_get_text. A non-federal URN can return LexML metadata only.',
   annotations,
-  errors: [
-    {
-      reason: 'invalid_selector',
-      code: JsonRpcErrorCode.InvalidParams,
-      thrownBy: 'service',
-      when: 'A citation component is outside Senado’s accepted range.',
-      recovery: 'Check four-digit signature years and retry with valid citations.',
-    },
-  ],
   input: z.object({
     citations: z
       .array(z.string())
@@ -34,6 +24,7 @@ export const lookupCitation = tool('brlaw_lookup_citation', {
             ...missFields,
             lexml: lexmlResult
               .extend({
+                // A record here: under results[], the typed rows[].links[] fields exceed the format-parity linter's depth limit.
                 doctrine: fields
                   .optional()
                   .describe(
@@ -43,6 +34,32 @@ export const lookupCitation = tool('brlaw_lookup_citation', {
               .optional()
               .describe('Exact-URN LexML metadata or an availability result.'),
             input: z.string().describe('Original citation as submitted.'),
+            source: z
+              .literal('index')
+              .optional()
+              .describe('The completed local index supplied this match or candidate list.'),
+            coverage: z
+              .object({
+                indexed_year_from: z
+                  .number()
+                  .int()
+                  .optional()
+                  .describe('Earliest indexed signature year in this snapshot.'),
+                indexed_year_to: z
+                  .number()
+                  .int()
+                  .optional()
+                  .describe('Latest indexed signature year in this snapshot.'),
+                last_complete_sweep: z.iso
+                  .datetime()
+                  .describe('When the index last completed a historical sweep.'),
+                last_refresh: z.iso
+                  .datetime()
+                  .optional()
+                  .describe('When the most recent completed index sync finished.'),
+              })
+              .optional()
+              .describe('Coverage of the same index snapshot that supplied the results.'),
             status: z
               .enum(['found', 'ambiguous', 'not_found', 'outside_base', 'unavailable'])
               .describe('Resolution outcome for this citation.'),

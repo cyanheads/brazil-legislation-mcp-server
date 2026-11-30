@@ -67,14 +67,15 @@ function numberOrRoman(value: string): string | undefined {
 function formatComponent({ kind, value }: ProvisionComponent): string {
   const [number = '', suffix] = value.split('-');
   const label = suffix ? `-${suffix}` : '';
-  const ordinal = Number(number) <= 9 ? 'º' : '';
+  const numeric = Number(number);
+  const ordinal = numeric <= 9 ? 'º' : '';
   switch (kind) {
     case 'article':
       return `Art. ${number}${ordinal}${label}`;
     case 'paragraph':
       return value === 'unique' ? 'Parágrafo único' : `§ ${number}${ordinal}${label}`;
     case 'inciso':
-      return `${Number(number) <= 3999 ? roman(Number(number)) : number}${label}`;
+      return `${numeric >= 1 && numeric <= 3999 ? roman(numeric) : `Inciso ${number}`}${label}`;
     case 'alinea':
       return `alínea ${value}`;
     case 'item':
@@ -106,10 +107,12 @@ const tails: [ProvisionKind, RegExp][] = [
   ['paragraph', /^par[aá]grafo\s+[uú]nico\b/i],
   ['paragraph', /^(?:§\s*|par[aá]grafo\s+)(\d+)\s*[º°o]?(?:\s*-\s*([a-z]+)\b)?/i],
   ['caput', /^caput\b/i],
-  ['inciso', /^(?:inciso\s+([0-9]+|[IVXLCDM]+)|([IVXLCDM]+))\b(?:\s*-\s*([a-z]+)\b)?/i],
   ['alinea', /^(?:al[ií]nea\s+([a-z])\b|([a-z])\))/i],
+  ['inciso', /^(?:inciso\s+([0-9]+|[IVXLCDM]+)|([IVXLCDM]+))\b(?:\s*-\s*([a-z]+)\b)?/i],
   ['item', /^(?:item\s+)?(\d+)(?:[.)])?/i],
 ];
+/** A bare lowercase letter is an alínea unless it can still be an inciso Roman numeral. */
+const bareAlinea = /^([a-z])(?=\s*(?:[,;:]|$))/;
 
 /** Parse a complete address, keeping free-form labels available to callers via the original input. */
 export function parseProvision(input: string): ProvisionAddress | undefined {
@@ -118,11 +121,12 @@ export function parseProvision(input: string): ProvisionAddress | undefined {
     /^(ADCT|CF|Texto principal|(?:Anexo|Annex(?:e)?)(?:\s+(?:[IVXLCDM]+|\d+|[A-Z]))?)\s*[,;:]\s*/i.exec(
       value,
     );
+  const adctSuffix = qualified ? null : /\s(?:do|of(?: the)?)\s+ADCT$/i.exec(value);
   const scope =
     qualified?.[1]?.toUpperCase().replace(/^ANNEXE?\b/, 'ANEXO') ??
-    (/\s+(?:do|of(?: the)?)\s+ADCT$/i.test(value) ? 'ADCT' : undefined);
+    (adctSuffix ? 'ADCT' : undefined);
   if (qualified) value = value.slice(qualified[0].length);
-  else if (scope) value = value.replace(/\s+(?:do|of(?: the)?)\s+ADCT$/i, '');
+  else if (adctSuffix) value = value.slice(0, adctSuffix.index);
 
   const articleMatch = article.exec(value);
   const start = articleMatch ?? annex.exec(value);
@@ -146,13 +150,17 @@ export function parseProvision(input: string): ProvisionAddress | undefined {
     'item',
   ];
   while (value) {
-    const match = tails.flatMap(([kind, pattern]) => {
-      const parsed = pattern.exec(value);
-      return parsed ? [{ kind, parsed }] : [];
-    })[0];
-    if (!match) return;
-    const { kind, parsed } = match;
     const prior = components.at(-1)?.kind;
+    const letter = bareAlinea.exec(value);
+    const match =
+      letter && (prior === 'inciso' || !/^[ivxlcdm]$/.test(letter[1] ?? ''))
+        ? { kind: 'alinea' as const, parsed: letter }
+        : tails
+            .values()
+            .map(([kind, pattern]) => ({ kind, parsed: pattern.exec(value) }))
+            .find(({ parsed }) => parsed !== null);
+    if (!match?.parsed) return;
+    const { kind, parsed } = match;
     if (
       prior &&
       (order.indexOf(prior) >= order.indexOf(kind) || (prior === 'paragraph' && kind === 'caput'))

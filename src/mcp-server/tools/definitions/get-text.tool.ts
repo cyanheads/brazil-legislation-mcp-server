@@ -17,7 +17,7 @@ const datedAct = z.object({
 
 export const getText = tool('brlaw_get_text', {
   description:
-    'Read consolidated or as-published federal legislation, including available translations. Select an exact publication ID from brlaw_get_norm. For an outline, pass section IDs from the same edition, or select provisions by address. Inspect the served publication and dated amendment evidence.',
+    'Read consolidated or as-published federal legislation, including available translations. Select an exact publication ID from brlaw_get_norm. Text over 24,000 characters returns an outline: pass its section IDs back with the same edition, or select provisions by address. Inspect the served publication and dated amendment evidence.',
   annotations,
   errors: [
     {
@@ -210,7 +210,7 @@ export const getText = tool('brlaw_get_text', {
       .describe('Other official publications recorded by the Senado.'),
   }),
   async handler(input, ctx) {
-    const hit = await resolve(input.norm, ctx.signal);
+    const { provisionAddress: _, ...hit } = await resolve(input.norm, ctx.signal);
     if (!hit.found) return hit;
     const request =
       hit.provision && !input.sections && !input.articles

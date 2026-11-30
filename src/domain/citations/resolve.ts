@@ -1,8 +1,11 @@
 /** @fileoverview Resolves human legal citations to live Senado records, retaining ambiguity and provision context. */
 import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import { ficha } from '../../services/lexml/ficha.js';
-import { mirror, verifiedFloor } from '../../services/mirror/mirror.js';
+import { foldSearchText } from '../../services/mirror/fold-search-text.js';
+import { matchesNickname, mirror, verifiedFloor } from '../../services/mirror/mirror.js';
+import type { MetadataOptions } from '../../services/senado/metadata-cache.js';
 import { normalizeNumber } from '../../services/senado/norm-record.js';
+import { expandTypeFamily } from '../../services/senado/reference.js';
 import { detail, listByNumber } from '../../services/senado/senado-service.js';
 import {
   type NormRecord,
@@ -11,18 +14,11 @@ import {
 } from '../../services/senado/types.js';
 import { parseProvision } from './provision.js';
 
-function fold(value: string) {
-  return value
-    .normalize('NFD')
-    .replace(/\p{M}+/gu, '')
-    .replace(/\s+/gu, ' ')
-    .trim()
-    .toLowerCase();
-}
-
 const types = new Map(
   Object.entries({
     lei: 'LEI',
+    'lei federal': 'LEI',
+    'lei ordinaria': 'LEI',
     'lei complementar': 'LCP',
     lc: 'LCP',
     lcp: 'LCP',
@@ -49,6 +45,12 @@ const types = new Map(
     rsf: 'RSF',
   }),
 );
+
+/** Senado type code for a citation type label or abbreviation (`MP`, `lei complementar`), any case. */
+export function citationType(label: string): string | undefined {
+  return types.get(foldSearchText(label));
+}
+
 const aliases = new Map(
   Object.entries({
     lgpd: '27457334',
@@ -112,11 +114,16 @@ type Parsed =
       years?: number[];
       date?: string;
       sequence?: string;
+      reissue?: string;
     }
   | { kind: 'invalid'; reason: string };
 
+/** Senado routes accept signature years from 1000, so an earlier four-digit year names no record. */
+const invalidYear = { kind: 'invalid', reason: 'invalid_year' } as const;
+const beforeSenado = (year: string) => Number(year) < 1000;
+
 function parseSelector(selector: string, allowId: boolean): Parsed {
-  const value = fold(selector);
+  const value = foldSearchText(selector);
   if (!value) return { kind: 'invalid', reason: 'empty_selector' };
   if (/^\d+$/u.test(value))
     return allowId ? { kind: 'id', id: value } : { kind: 'invalid', reason: 'missing_type' };
@@ -145,6 +152,8 @@ function parseSelector(selector: string, allowId: boolean): Parsed {
   const unnumbered = /^(?:sem numero,? )?de /u.exec(tail);
   if (unnumbered) {
     const dated = tail.slice(unnumbered[0].length);
+    if (unnumbered[0] === 'de ' && !/^\d/u.test(dated))
+      return { kind: 'nickname', nickname: selector };
     const delimiter = dated.search(/[,;]/u);
     const date = writtenDate(delimiter < 0 ? dated : dated.slice(0, delimiter).trimEnd());
     const sequence =
@@ -153,6 +162,7 @@ function parseSelector(selector: string, allowId: boolean): Parsed {
         : /^[,;] ?seq(?:uencia)?\.? ?(\d+)$/u.exec(dated.slice(delimiter))?.[1];
     if (delimiter >= 0 && sequence === undefined)
       return { kind: 'invalid', reason: 'invalid_date' };
+    if (date && beforeSenado(date.slice(0, 4))) return invalidYear;
     return date
       ? {
           kind: 'citation',
@@ -168,25 +178,34 @@ function parseSelector(selector: string, allowId: boolean): Parsed {
       ? { kind: 'invalid', reason: 'invalid_citation' }
       : { kind: 'nickname', nickname: selector };
   const number = normalizeNumber(numbered);
-  const suffix = tail.slice(numbered.length);
-  if (!suffix) return { kind: 'citation', type, number };
+  const rest = tail.slice(numbered.length);
+  const reissue = type === 'MPV' ? /^[-‑–](\d+)(?= ?[/,]| de |$)/u.exec(rest) : undefined;
+  const suffix = rest.slice(reissue?.[0].length ?? 0);
+  const identity = {
+    kind: 'citation' as const,
+    type,
+    number,
+    ...(reissue?.[1] && { reissue: normalizeNumber(reissue[1]) }),
+  };
+  if (!suffix) return identity;
   const year = /^ ?\/ ?(\d{2}|\d{4})$/u.exec(suffix)?.[1];
-  if (year)
+  if (year) {
+    if (year.length === 4 && beforeSenado(year)) return invalidYear;
     return {
-      kind: 'citation',
-      type,
-      number,
+      ...identity,
       years: candidateYears(year),
     };
+  }
   const dateStart = /^ ?, de |^ de /u.exec(suffix);
   if (!dateStart) return { kind: 'invalid', reason: 'invalid_citation' };
   const date = writtenDate(suffix.slice(dateStart[0].length));
+  if (date && beforeSenado(date.slice(0, 4))) return invalidYear;
   return date
-    ? { kind: 'citation', type, number, date, years: [Number(date.slice(0, 4))] }
+    ? { ...identity, date, years: [Number(date.slice(0, 4))] }
     : { kind: 'invalid', reason: 'invalid_date' };
 }
 
-function choose(records: NormRecord[]) {
+function choose<T extends NormSummary>(records: T[]) {
   const candidates = [...new Map(records.map((r) => [r.id, r])).values()];
   const first = candidates[0];
   if (first && candidates.length === 1) return { found: true as const, record: first };
@@ -205,48 +224,76 @@ function choose(records: NormRecord[]) {
   };
 }
 
-async function resolveParsed(parsed: Parsed, signal: AbortSignal) {
+/** Page of the LexML doctrine table served for an outside-base URN. */
+interface DoctrinePage {
+  limit: number;
+  offset: number;
+}
+
+const nicknameIndexUnavailable = {
+  found: false,
+  reason: 'index_unavailable',
+  guidance:
+    'Use a Senado ID or a citation with type, number and year while the nickname index is unavailable.',
+} as const;
+
+function matchesReissue(row: NormSummary, reissue: string): boolean {
+  // Senado preserves the printed reissue in the title, even when its numeric field omits it.
+  const name = /^medida provisoria n(?:[.º°o]+|umero)? *(\d[\d.]*)[-‑–](\d+)\b/u.exec(
+    foldSearchText(row.name),
+  );
+  return (
+    name?.[1] !== undefined &&
+    name[2] !== undefined &&
+    normalizeNumber(name[1]) === row.number &&
+    normalizeNumber(name[2]) === reissue
+  );
+}
+
+async function resolveParsed(
+  parsed: Parsed,
+  signal: AbortSignal,
+  doctrine?: DoctrinePage,
+  options?: MetadataOptions,
+) {
   switch (parsed.kind) {
     case 'invalid':
       return {
         found: false as const,
         reason: parsed.reason,
-        guidance: 'Provide a typed citation, nickname, or Brazilian LexML URN.',
+        guidance:
+          parsed.reason === invalidYear.reason
+            ? 'Check the four-digit signature year or use a Senado ID.'
+            : parsed.reason === 'unsupported_multiple_provisions'
+              ? 'Submit each provision as a separate citation.'
+              : 'Provide a typed citation, nickname, or Brazilian LexML URN.',
       };
     case 'id':
-      return choose(await detail(parsed, signal));
+      return choose(await detail(parsed, signal, options));
     case 'urn': {
       if (parsed.outside)
         return {
           found: false as const,
           reason: 'outside_base' as const,
           metadata_only: true,
-          lexml: await ficha(parsed.urn, signal),
+          lexml: await ficha(parsed.urn, signal, doctrine?.offset, doctrine?.limit),
         };
-      return choose(await detail({ kind: 'urn', urn: parsed.urn }, signal));
+      return choose(await detail({ kind: 'urn', urn: parsed.urn }, signal, options));
     }
     case 'nickname': {
-      const id = aliases.get(fold(parsed.nickname));
-      if (id) return choose(await detail({ kind: 'id', id }, signal));
+      const id = aliases.get(foldSearchText(parsed.nickname));
+      if (id) return choose(await detail({ kind: 'id', id }, signal, options));
       const candidates = await mirror.findCandidates({ nickname: parsed.nickname }, signal);
-      if (!candidates)
-        return {
-          found: false as const,
-          reason: 'index_unavailable' as const,
-          guidance:
-            'Use a Senado ID or a citation with type, number and year while the nickname index is unavailable.',
-        };
-      return resolveCandidates(candidates, signal, (record) =>
-        record.nicknames.some(
-          (n) =>
-            fold(n) === fold(parsed.nickname) ||
-            [...n.matchAll(/\(([^()]*)\)/gu)].some(
-              (m) => fold(m[0].slice(1, -1)) === fold(parsed.nickname),
-            ),
-        ),
+      if (!candidates) return nicknameIndexUnavailable;
+      return resolveCandidates(
+        candidates.rows,
+        signal,
+        (record) => matchesNickname(record.nicknames, parsed.nickname),
+        options,
       );
     }
     case 'citation': {
+      const { reissue } = parsed;
       let records: NormRecord[] = [];
       if (parsed.number && parsed.years?.length) {
         for (const year of parsed.years)
@@ -254,16 +301,19 @@ async function resolveParsed(parsed: Parsed, signal: AbortSignal) {
             ...(await detail(
               { kind: 'number', type: parsed.type, number: parsed.number, year },
               signal,
+              options,
             )),
           );
       } else if (parsed.number) {
-        const rows = await listByNumber(parsed.type, parsed.number, signal);
+        const rows = await listByNumber(parsed.type, parsed.number, signal, options);
         return resolveCandidates(
-          rows,
+          reissue ? rows.filter((row) => matchesReissue(row, reissue)) : rows,
           signal,
           (r) =>
             r.number === parsed.number &&
-            (r.type === parsed.type || r.type?.startsWith(`${parsed.type}-`) === true),
+            (r.type === parsed.type || r.type?.startsWith(`${parsed.type}-`) === true) &&
+            (!reissue || matchesReissue(r, reissue)),
+          options,
         );
       } else if (parsed.date) {
         records = await detail(
@@ -274,6 +324,7 @@ async function resolveParsed(parsed: Parsed, signal: AbortSignal) {
             ...(parsed.sequence !== undefined && { sequence: parsed.sequence }),
           },
           signal,
+          options,
         );
       }
       return choose(
@@ -281,6 +332,7 @@ async function resolveParsed(parsed: Parsed, signal: AbortSignal) {
           (r) =>
             (!parsed.date || r.date_signed === parsed.date) &&
             (!parsed.number || r.number === parsed.number) &&
+            (!reissue || matchesReissue(r, reissue)) &&
             (r.type === parsed.type || r.type?.startsWith(`${parsed.type}-`) === true),
         ),
       );
@@ -292,6 +344,7 @@ async function resolveCandidates(
   rows: NormSummary[],
   signal: AbortSignal,
   matches: (record: NormRecord) => boolean,
+  options?: MetadataOptions,
 ) {
   if (rows.length > 1)
     return {
@@ -301,46 +354,135 @@ async function resolveCandidates(
       guidance: 'Choose a Senado ID from the candidates.',
     };
   const row = rows[0];
-  return choose(row ? (await detail({ kind: 'id', id: row.id }, signal)).filter(matches) : []);
+  return choose(
+    row ? (await detail({ kind: 'id', id: row.id }, signal, options)).filter(matches) : [],
+  );
 }
 
-/** A trailing provision belongs to the citation only when its whole address parses. */
+const multipleProvisions = { kind: 'invalid', reason: 'unsupported_multiple_provisions' } as const;
+
+function parseNorm(selector: string, allowId: boolean) {
+  const closing = selector.endsWith(')') ? selector.lastIndexOf('(') : -1;
+  if (closing > 0 && /\s/u.test(selector.charAt(closing - 1))) {
+    const qualifier = selector.slice(closing + 1, -1);
+    if (qualifier && !qualifier.includes(')')) {
+      const parsed = parseSelector(selector.slice(0, closing), allowId);
+      if (parsed.kind === 'citation') return parsed;
+    }
+  }
+  return parseSelector(selector, allowId);
+}
+
+/** A provision belongs to the citation only when its whole address parses. */
 function parseRequest(selector: string, allowId: boolean) {
-  const provisionStart = /art(?:igo|icle)?\.?\s*\d|anexo\s+\w/iuy;
+  selector = selector.trim();
+  const provisionStart =
+    /(?:(?:adct|cf|texto principal)\s*[,;:]\s*)?(?:art(?:igo|icle)?\.?\s*\d|anexo\s+\w)/iuy;
+  const pluralStart = /(?:arts\.?|artigos)\s+\d/iuy;
+  if (pluralStart.test(selector)) return { parsed: multipleProvisions };
+  if (provisionStart.test(selector)) {
+    const connector = /(?:da|do|de|das|dos)\s+/iuy;
+    const adct = /ADCT\b/iuy;
+    for (const gap of selector.matchAll(/\s+/gu)) {
+      connector.lastIndex = gap.index + gap[0].length;
+      if (!connector.test(selector)) continue;
+      adct.lastIndex = connector.lastIndex;
+      if (adct.test(selector)) continue;
+      const provision = parseProvision(selector.slice(0, gap.index));
+      if (provision)
+        return {
+          parsed: parseNorm(selector.slice(connector.lastIndex), allowId),
+          provisionAddress: provision,
+        };
+      break;
+    }
+  }
   for (const match of selector.matchAll(/[,;]\s*|\s+/gu)) {
-    provisionStart.lastIndex = match.index + match[0].length;
+    const start = match.index + match[0].length;
+    provisionStart.lastIndex = start;
+    pluralStart.lastIndex = start;
+    if (pluralStart.test(selector)) return { parsed: multipleProvisions };
     if (!provisionStart.test(selector)) continue;
-    const provision = parseProvision(selector.slice(match.index + match[0].length));
+    const provision = parseProvision(selector.slice(start));
     if (provision)
       return {
-        parsed: parseSelector(selector.slice(0, match.index).trim(), allowId),
-        provision: provision.address,
+        parsed: parseNorm(selector.slice(0, match.index), allowId),
+        provisionAddress: provision,
       };
     break;
   }
-  return { parsed: parseSelector(selector.trim(), allowId) };
+  return { parsed: parseNorm(selector, allowId) };
 }
 
-/** Resolve one selector and keep its provision separate from the norm identity. */
-export async function resolve(selector: string, signal: AbortSignal, allowId = true) {
-  const request = parseRequest(selector, allowId);
-  const result = await resolveParsed(request.parsed, signal);
-  return { ...result, ...request };
+/**
+ * Resolve one selector and keep its provision separate from the norm identity.
+ * `doctrine` pages the LexML doctrine table returned for an outside-base URN.
+ */
+export async function resolve(selector: string, signal: AbortSignal, doctrine?: DoctrinePage) {
+  const { parsed, provisionAddress } = parseRequest(selector, true);
+  const result = await resolveParsed(parsed, signal, doctrine);
+  return {
+    ...result,
+    parsed,
+    ...(provisionAddress && { provision: provisionAddress.address, provisionAddress }),
+  };
 }
 
-/** Preserve independent results if a recoverable upstream outage affects part of the batch. */
+/** Read index summaries for lookup without relaxing live confirmation in the detail tools. */
+async function resolveLookup(parsed: Parsed, signal: AbortSignal, options: MetadataOptions) {
+  if (parsed.kind === 'citation' || parsed.kind === 'nickname') {
+    const id =
+      parsed.kind === 'nickname' ? aliases.get(foldSearchText(parsed.nickname)) : undefined;
+    const query =
+      parsed.kind === 'citation'
+        ? {
+            types: expandTypeFamily(parsed.type),
+            ...(parsed.number !== undefined && { number: parsed.number }),
+            ...(parsed.years !== undefined && { years: parsed.years }),
+            ...(parsed.date !== undefined && { date: parsed.date }),
+            ...(parsed.sequence !== undefined && { sequence: parsed.sequence }),
+          }
+        : id
+          ? { id }
+          : { nickname: parsed.nickname };
+    const indexed = await mirror.findCandidates(query, signal);
+    if (indexed) {
+      const reissue = parsed.kind === 'citation' ? parsed.reissue : undefined;
+      const rows = reissue
+        ? indexed.rows.filter((row) => matchesReissue(row, reissue))
+        : indexed.rows;
+      if (rows.length)
+        return { ...choose(rows), source: 'index' as const, coverage: indexed.coverage };
+    }
+    if (parsed.kind === 'nickname' && !id) return indexed ? choose([]) : nicknameIndexUnavailable;
+  }
+  return resolveParsed(parsed, signal, undefined, options);
+}
+
+/**
+ * Resolve each citation independently: a selector Senado rejects or a recoverable upstream outage
+ * becomes that input's result, and the rest of the batch still resolves.
+ */
 export async function lookupCitations(citations: string[], signal: AbortSignal) {
-  const seen = new Map<string, ReturnType<typeof resolveParsed>>();
+  const seen = new Map<string, ReturnType<typeof resolveLookup>>();
+  let senadoTimeout: McpError | undefined;
+  const options = {
+    beforeRequest() {
+      if (senadoTimeout) throw senadoTimeout;
+    },
+  };
   const results = [];
   for (const input of citations.slice(0, 25)) {
     signal.throwIfAborted();
-    const request = parseRequest(input, false);
-    const { parsed } = request;
+    const { parsed, provisionAddress } = parseRequest(input, false);
+    const request = { parsed, ...(provisionAddress && { provision: provisionAddress.address }) };
     const key = JSON.stringify(
-      parsed.kind === 'nickname' ? { ...parsed, nickname: fold(parsed.nickname) } : parsed,
+      parsed.kind === 'nickname'
+        ? { ...parsed, nickname: foldSearchText(parsed.nickname) }
+        : parsed,
     );
     try {
-      const pending = seen.get(key) ?? resolveParsed(parsed, signal);
+      const pending = seen.get(key) ?? resolveLookup(parsed, signal, options);
       seen.set(key, pending);
       const result = await pending;
       if (result.found) {
@@ -349,6 +491,7 @@ export async function lookupCitations(citations: string[], signal: AbortSignal) 
           status: 'found' as const,
           found: true,
           norm: normSummarySchema.parse(result.record),
+          ...('source' in result && { source: result.source, coverage: result.coverage }),
           ...request,
         });
       } else {
@@ -369,8 +512,22 @@ export async function lookupCitations(citations: string[], signal: AbortSignal) 
       }
     } catch (error) {
       signal.throwIfAborted();
+      if (!(error instanceof McpError)) throw error;
       if (
-        !(error instanceof McpError) ||
+        error.code === JsonRpcErrorCode.InvalidParams &&
+        error.data?.reason === 'invalid_selector'
+      ) {
+        results.push({
+          input,
+          status: 'not_found' as const,
+          found: false,
+          reason: 'invalid_selector',
+          guidance: error.message,
+          ...request,
+        });
+        continue;
+      }
+      if (
         ![
           JsonRpcErrorCode.ServiceUnavailable,
           JsonRpcErrorCode.Timeout,
@@ -378,6 +535,8 @@ export async function lookupCitations(citations: string[], signal: AbortSignal) 
         ].some((code) => code === error.code)
       )
         throw error;
+      if (error.code === JsonRpcErrorCode.Timeout && error.data?.source === 'senado')
+        senadoTimeout = error;
       results.push({
         input,
         status: 'unavailable' as const,

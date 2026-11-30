@@ -1,11 +1,11 @@
 {
   "name": "brazil-legislation-mcp-server",
   "version": "0.1.1",
-  "description": "Search Brazilian federal legislation, read legal texts, and trace amendments via MCP. STDIO or Streamable HTTP.",
+  "description": "Search Brazilian federal legislation, read published and consolidated texts, and trace amendments by provision via MCP. STDIO or Streamable HTTP.",
   "author": {
-    "name": "Casey Hand",
+    "name": "cyanheads",
     "email": "casey@caseyjhand.com",
-    "url": "https://caseyjhand.com"
+    "url": "https://github.com/cyanheads"
   },
   "homepage": "https://github.com/cyanheads/brazil-legislation-mcp-server#readme",
   "repository": "https://github.com/cyanheads/brazil-legislation-mcp-server",
@@ -14,7 +14,7 @@
   "mcpServers": "./.codex-plugin/mcp.json",
   "interface": {
     "displayName": "brazil-legislation-mcp-server",
-    "shortDescription": "Search Brazilian federal legislation, read legal texts, and trace amendments via MCP. STDIO or Streamable HTTP.",
+    "shortDescription": "Search Brazilian federal legislation, read published and consolidated texts, and trace amendments by provision via MCP. STDIO or Streamable HTTP.",
     "longDescription": "Search Portuguese summaries and nicknames in the Senado Federal catalog or resolve a known citation. Read original publications, available compilations and translations, and trace recorded amendments to individual provisions. Results include official sources and report when an edition or its date is unavailable.",
     "developerName": "cyanheads",
     "category": "research",

@@ -111,13 +111,60 @@ it('persists a failed year and resumes it before refresh, with FTS, exact aliase
         signal,
       ),
     ).resolves.toMatchObject({ rows: [lgpd], total: 1 });
-    await expect(reopened.findCandidates({ nickname: '  lGpD ' }, signal)).resolves.toEqual([lgpd]);
+    const indexed = {
+      rows: [lgpd],
+      coverage: {
+        indexed_year_from: 2018,
+        indexed_year_to: 2020,
+        last_complete_sweep: '2020-12-30T12:00:00.000Z',
+        last_refresh: '2020-12-30T12:00:00.000Z',
+      },
+    };
+    await expect(reopened.findCandidates({ nickname: '  lGpD ' }, signal)).resolves.toEqual(
+      indexed,
+    );
+    await expect(reopened.findCandidates({ id: '27457334' }, signal)).resolves.toEqual(indexed);
+    await expect(
+      reopened.findCandidates({ types: ['LEI-n'], date: '2018-08-14' }, signal),
+    ).resolves.toEqual({ ...indexed, rows: [] });
     await expect(
       reopened.findCandidates({ nickname: 'proteção de dados' }, signal),
-    ).resolves.toEqual([]);
+    ).resolves.toEqual({ ...indexed, rows: [] });
     await expect(reopened.verify()).resolves.toMatchObject({ ok: true });
   } finally {
     await reopened.close();
+  }
+});
+
+it('finds a whole nickname without its parenthetical year or abbreviation', async () => {
+  const civil = (year: number, nicknames: string[]): NormSummary => ({
+    ...lgpd,
+    id: String(year),
+    number: String(year),
+    date_signed: `${year}-01-10`,
+    name: `Lei nº ${year}`,
+    nicknames,
+  });
+  const older = civil(2019, ['Código Civil (2019) (CC)']);
+  const newer = civil(2020, ['Código Civil (2020)', 'Código Civil (2020) (CC)']);
+  const fetchYear = vi
+    .fn<typeof listYear>()
+    .mockImplementation(async (year) =>
+      year === 2018 ? [lgpd] : year === 2019 ? [older] : [newer],
+    );
+  const mirror = createLegislationMirror({ path, floor: 2018, now, fetchYear });
+  try {
+    await mirror.runSync('init', signal);
+    const find = async (nickname: string) =>
+      (await mirror.findCandidates({ nickname }, signal))?.rows;
+    await expect(find('Lei Geral de Proteção de Dados')).resolves.toEqual([lgpd]);
+    await expect(find('lei geral de protecao de dados (2018)')).resolves.toEqual([lgpd]);
+    await expect(find('Código  Civil')).resolves.toEqual([newer, older]);
+    await expect(find('cc')).resolves.toEqual([newer, older]);
+    await expect(find('Lei Geral de Proteção')).resolves.toEqual([]);
+    await expect(find('Lei Geral de Proteção de Dados (2019)')).resolves.toEqual([]);
+  } finally {
+    await mirror.close();
   }
 });
 

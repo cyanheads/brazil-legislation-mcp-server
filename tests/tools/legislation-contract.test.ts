@@ -177,7 +177,7 @@ it('pages live year results at the cap and past the end, and detects filter chan
       total: 201,
       limit: 200,
       next_offset: 200,
-      notices: ['The maximum page size is 200 rows.'],
+      notices: ['Requested limit 250 exceeds the maximum page size; applied 200.'],
     }),
   );
   expect(page.rows).toHaveLength(200);
@@ -220,6 +220,48 @@ it('distinguishes an empty valid year, invalid range, and a cold index', async (
   expect(fetchMock).toHaveBeenCalledTimes(1);
 });
 
+it('reads type abbreviations as Senado codes and rejects an unknown type', async () => {
+  const provisional = {
+    ...identity,
+    tipo: 'MPV',
+    descricao: 'Medida Provisória',
+    id: later.codnormaposterior,
+    numero: '869',
+    norma: 'MPV-869-2018-12-27',
+    normaNome: later.nomeNormaPosterior,
+    dataassinatura: later.datAssinatura,
+    apelido: '',
+    anoassinatura: '2018',
+    ementa: 'Proteção de dados',
+  };
+  const fetchMock = network({
+    [`${api}lista.json?ano=2018`]: () => listing([...yearRows(1), provisional]),
+  });
+  const input = { year_from: 2018, year_to: 2018 };
+  success(
+    await runToolContract(tools.searchNorms, { ...input, types: ['mp', 'Medida Provisória'] }),
+    {
+      total: 1,
+      rows: [{ id: later.codnormaposterior, type: 'MPV' }],
+      filters: { types: ['mp', 'Medida Provisória'], expanded_types: ['MPV', 'MPV-cs', 'MPV-ss'] },
+      notices: ['Read type mp as MPV.', 'Read type Medida Provisória as MPV.'],
+    },
+  );
+  success(await runToolContract(tools.searchNorms, { ...input, types: ['lei-N'] }), {
+    total: 1,
+    rows: [{ id: '1000' }],
+    filters: { expanded_types: ['LEI-n'] },
+    notices: [],
+  });
+  failure(
+    await runToolContract(tools.searchNorms, { ...input, types: ['XYZ', 'LC', 'abc'] }),
+    JsonRpcErrorCode.InvalidParams,
+    'Not a Senado type code: XYZ, abc.',
+    'invalid_type',
+  );
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+});
+
 it('invalidates an indexed search continuation after a committed dataset refresh', async () => {
   let rows = yearRows(3);
   network({ [`${api}lista.json?ano=2018`]: () => listing(rows) });
@@ -250,6 +292,29 @@ it('invalidates an indexed search continuation after a committed dataset refresh
       JsonRpcErrorCode.Conflict,
       'Restart at offset 0',
       'page_changed',
+    );
+  } finally {
+    await seedMirror.close();
+  }
+});
+
+it('resolves an indexed nickname without its parenthetical qualifier', async () => {
+  network({
+    [`${api}lista.json?ano=2018`]: () =>
+      listing([{ ...identity, id, anoassinatura: '2018', ementa: 'Proteção de dados' }]),
+    [`${api}${id}.json`]: () => detail(),
+  });
+  const seedMirror = mirrorModule.createLegislationMirror({
+    floor: 2018,
+    now: () => Date.UTC(2018, 11, 30),
+  });
+  try {
+    await seedMirror.runSync('init', new AbortController().signal);
+    success(
+      await runToolContract(tools.lookupCitation, {
+        citations: ['Lei Geral de Proteção de Dados'],
+      }),
+      { results: [{ status: 'found', parsed: { kind: 'nickname' }, norm: { id } }] },
     );
   } finally {
     await seedMirror.close();
@@ -388,6 +453,34 @@ it('keeps a second-page LexML doctrine row with its provision, edition and sourc
   );
 });
 
+it('pages the LexML doctrine of an outside-base URN', async () => {
+  const outside = 'urn:lex:br;sao.paulo:estadual:lei:2011-12-26;14662';
+  network({
+    [`https://www.lexml.gov.br/urn/${outside}`]: () =>
+      new Response(
+        `<div class="list-group-item"><div class="row"><div class="text-right">Nome Uniforme</div><div class="text-left">${outside}</div></div></div><table id="doutrinaReferenciadaTable"><tr><th>Título</th></tr><tr><td>Primeira obra</td></tr><tr><td>Segunda obra</td></tr><tr><td>Terceira obra</td></tr></table>`,
+      ),
+  });
+  const output = success(
+    await runToolContract(tools.getNorm, {
+      norm: outside,
+      lexml_doctrine_offset: 1,
+      lexml_doctrine_limit: 1,
+    }),
+    {
+      found: false,
+      reason: 'outside_base',
+      metadata_only: true,
+      truncated: true,
+      lexml: {
+        status: 'available',
+        doctrine: { offset: 1, total: 3, next_offset: 2 },
+      },
+    },
+  );
+  expect(output).toHaveProperty('lexml.doctrine.rows', [{ values: ['Segunda obra'], links: [] }]);
+});
+
 it('preserves in-order batch results, resolution guidance, and unprocessed citations', async () => {
   vi.setSystemTime(new Date('2026-11-30T12:00:00Z'));
   const outside = 'urn:lex:br;sao.paulo:estadual:lei:2011-12-26;14662';
@@ -459,6 +552,40 @@ it('preserves in-order batch results, resolution guidance, and unprocessed citat
   ]);
   expect(output.results.at(-1)).toMatchObject({ input: citation, status: 'found', norm: { id } });
   expect(fetchMock).toHaveBeenCalledTimes(4);
+});
+
+it('returns a selector Senado rejects as that input’s result and resolves the rest', async () => {
+  const fetchMock = network({ [`${api}LEI/13709/2018.json`]: () => detail() });
+  const invalid = {
+    status: 'not_found',
+    found: false,
+    guidance: 'Check the four-digit signature year or use a Senado ID.',
+  };
+  success(
+    await runToolContract(tools.lookupCitation, {
+      citations: [
+        'Lei 10/0999',
+        'Lei 13.709, de 14 de agosto de 0999',
+        'Lei de 16 de dezembro de 0830',
+        'URN:LEX:BR:FEDERAL:LEI:2018-08-14;13709',
+        'Lei 13709/2018',
+      ],
+    }),
+    {
+      results: [
+        { ...invalid, input: 'Lei 10/0999', reason: 'invalid_year' },
+        { ...invalid, reason: 'invalid_year' },
+        { ...invalid, reason: 'invalid_year' },
+        {
+          status: 'not_found',
+          reason: 'invalid_selector',
+          guidance: 'Provide a valid Senado LexML URN.',
+        },
+        { status: 'found', norm: { id } },
+      ],
+    },
+  );
+  expect(fetchMock.mock.calls.map(([url]) => url.href)).toEqual([`${api}LEI/13709/2018.json`]);
 });
 
 it('resolves a two-digit year to a match in the earliest covered century', async () => {

@@ -18,7 +18,10 @@ import {
 } from '@cyanheads/mcp-ts-core/mirror';
 import { type listYear, observeYear } from '../senado/senado-service.js';
 import { type NormSummary, normSummarySchema } from '../senado/types.js';
+import { compileSearchQuery } from './compile-search-query.js';
 import { legislationDataDir } from './data-dir.js';
+import { foldSearchText } from './fold-search-text.js';
+import { type EmentaMode, projectEmenta } from './project-ementa.js';
 import {
   countNorms,
   createSqliteStore,
@@ -66,8 +69,10 @@ interface Dataset {
 export interface SearchQuery {
   date_from?: string;
   date_to?: string;
+  ementa?: EmentaMode;
   limit: number;
   number?: string;
+  observedYear?: number;
   offset: number;
   query?: string;
   sort: 'relevance' | 'newest' | 'oldest';
@@ -77,6 +82,7 @@ export interface SearchQuery {
 }
 
 export type CandidateQuery =
+  | { id: string }
   | { nickname: string }
   | {
       types: string[];
@@ -94,27 +100,36 @@ interface MirrorOptions {
   syncLeaseTtlMs?: number;
 }
 
-/** Canonical comparison for complete nicknames and their abbreviations. */
-export function foldAlias(value: string): string {
-  return value.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().trim().replace(/\s+/gu, ' ');
+/**
+ * Whether a folded alias names the folded nickname: the same words, optionally followed only by
+ * parenthetical qualifiers such as a year or abbreviation (`marco civil da internet (2014)`).
+ */
+function aliasNames(alias: string, nickname: string): boolean {
+  return alias.startsWith(nickname) && /^(?: \([^()]*\))*$/u.test(alias.slice(nickname.length));
 }
 
-function aliasSet(summary: NormSummary): string[] {
+function aliasSet(nicknames: string[]): string[] {
   return Array.from(
     new Set(
-      summary.nicknames
+      nicknames
         .flatMap((alias) => [
           alias,
           ...Array.from(alias.matchAll(/\([^()]+\)/gu), ([match]) => match.slice(1, -1)),
         ])
-        .map(foldAlias)
+        .map(foldSearchText)
         .filter(Boolean),
     ),
   );
 }
 
+/** Check a live record with the same alias rules used by the index. */
+export function matchesNickname(nicknames: string[], nickname: string): boolean {
+  const folded = foldSearchText(nickname);
+  return aliasSet(nicknames).some((alias) => aliasNames(alias, folded));
+}
+
 function toRow(summary: NormSummary, year: number): MirrorRow {
-  const aliases = aliasSet(summary);
+  const aliases = aliasSet(summary.nicknames);
   return {
     id: summary.id,
     type: summary.type ?? null,
@@ -123,7 +138,7 @@ function toRow(summary: NormSummary, year: number): MirrorRow {
     signed_date: summary.date_signed,
     year,
     stf: Number(summary.stf_ruling),
-    ementa: foldAlias(summary.ementa ?? ''),
+    ementa: foldSearchText(summary.ementa ?? ''),
     nicknames: aliases.join(' '),
     aliases: JSON.stringify(aliases),
     summary: JSON.stringify(summary),
@@ -170,6 +185,52 @@ function coverage(db: SqliteHandle, floor: number, data = dataset(db)): Coverage
   };
 }
 
+function candidateRows(db: SqliteHandle, query: CandidateQuery): NormSummary[] {
+  if ('nickname' in query) {
+    const nickname = foldSearchText(query.nickname);
+    // The range holds every alias that continues the nickname with " (", a qualified form.
+    const rows = db
+      .prepare<{ id: string; alias: string; summary: string }>(`SELECT n.id, a.alias,
+      n.summary FROM norm_aliases a JOIN norms n ON n.id = a.norm_id
+      WHERE a.alias = ? OR (a.alias >= ? AND a.alias < ?)
+      ORDER BY n.signed_date DESC, n.id`)
+      .all(nickname, `${nickname} (`, `${nickname} )`)
+      .filter(({ alias }) => aliasNames(alias, nickname));
+    return [...new Map(rows.map((row) => [row.id, row.summary])).values()].map(readSummary);
+  }
+  if ('id' in query) {
+    return db
+      .prepare<{ summary: string }>('SELECT summary FROM norms WHERE id = ?')
+      .all(query.id)
+      .map(({ summary }) => readSummary(summary));
+  }
+  const clauses = ['type IN (SELECT value FROM json_each(?))'];
+  const bindings: SqlValue[] = [JSON.stringify(query.types)];
+  if (query.years) {
+    clauses.push('year IN (SELECT value FROM json_each(?))');
+    bindings.push(JSON.stringify(query.years));
+  }
+  if (query.number !== undefined) {
+    clauses.push('number = ?');
+    bindings.push(query.number);
+  }
+  if (query.date !== undefined) {
+    if (query.number === undefined) clauses.push('number IS NULL');
+    clauses.push('signed_date = ?');
+    bindings.push(query.date);
+  }
+  if (query.sequence !== undefined) {
+    clauses.push('sequence = ?');
+    bindings.push(query.sequence);
+  }
+  return db
+    .prepare<{ summary: string }>(
+      `SELECT summary FROM norms WHERE ${clauses.join(' AND ')} ORDER BY signed_date DESC, id`,
+    )
+    .all(...bindings)
+    .map(({ summary }) => readSummary(summary));
+}
+
 function searchOptions(query: SearchQuery): QueryOptions {
   const filters: QueryFilter[] = [];
   if (query.types) filters.push({ column: 'type', op: 'in', value: query.types });
@@ -182,10 +243,9 @@ function searchOptions(query: SearchQuery): QueryOptions {
     filters.push({ column: 'signed_date', op: 'gte', value: query.date_from });
   if (query.date_to !== undefined)
     filters.push({ column: 'signed_date', op: 'lte', value: query.date_to });
-  const terms = query.query ? foldAlias(query.query).match(/[\p{L}\p{N}\p{Co}]+/gu) : null;
   return {
     filters,
-    ...(query.query && { match: terms?.map((term) => `"${term}"`).join(' AND ') ?? '""' }),
+    ...(query.query && { match: compileSearchQuery(query.query) }),
     sort:
       query.sort === 'relevance'
         ? 'relevance'
@@ -303,17 +363,27 @@ export function createLegislationMirror({
     /** Return query results and the dataset version to bind the continuation token. */
     async search(query: SearchQuery, signal: AbortSignal) {
       signal.throwIfAborted();
+      const options = searchOptions(query);
       try {
         const db = await store.raw();
         signal.throwIfAborted();
         return db.transaction(() => {
           const data = dataset(db);
           if (data.last_complete_sweep === null) throw indexUnavailable();
-          const { rows, total } = queryRows(db, searchOptions(query));
+          const indexed = coverage(db, floor, data);
+          if (
+            query.observedYear !== undefined &&
+            !indexed.observed_years.some(({ year }) => year === query.observedYear)
+          ) {
+            throw indexUnavailable();
+          }
+          const { rows, total } = queryRows(db, options, query.ementa);
           return {
-            rows: rows.map(({ summary }) => readSummary(summary)),
+            rows: rows.map(({ summary, excerptStart }) =>
+              projectEmenta(readSummary(summary), query.ementa, excerptStart),
+            ),
             total,
-            coverage: coverage(db, floor, data),
+            coverage: indexed,
             identity: data.identity,
             generation: data.generation,
           };
@@ -324,51 +394,37 @@ export function createLegislationMirror({
       }
     },
     /** Undefined signals that the corpus has not completed a full sweep. */
-    async findCandidates(
-      query: CandidateQuery,
-      signal: AbortSignal,
-    ): Promise<NormSummary[] | undefined> {
+    async findCandidates(query: CandidateQuery, signal: AbortSignal) {
       signal.throwIfAborted();
       try {
         const db = await store.raw();
         signal.throwIfAborted();
         return db.transaction(() => {
-          if (dataset(db).last_complete_sweep === null) return;
-          if ('nickname' in query) {
-            return db
-              .prepare<{ summary: string }>(`SELECT n.summary FROM norm_aliases a
-              JOIN norms n ON n.id = a.norm_id WHERE a.alias = ? ORDER BY n.signed_date DESC, n.id`)
-              .all(foldAlias(query.nickname))
-              .map(({ summary }) => readSummary(summary));
-          }
-          const clauses = ['type IN (SELECT value FROM json_each(?))'];
-          const bindings: SqlValue[] = [JSON.stringify(query.types)];
-          if (query.years) {
-            clauses.push('year IN (SELECT value FROM json_each(?))');
-            bindings.push(JSON.stringify(query.years));
-          }
-          if (query.number !== undefined) {
-            clauses.push('number = ?');
-            bindings.push(query.number);
-          }
-          if (query.date !== undefined) {
-            clauses.push('signed_date = ?');
-            bindings.push(query.date);
-          }
-          if (query.sequence !== undefined) {
-            clauses.push('sequence = ?');
-            bindings.push(query.sequence);
-          }
-          return db
-            .prepare<{ summary: string }>(
-              `SELECT summary FROM norms WHERE ${clauses.join(' AND ')} ORDER BY signed_date DESC, id`,
+          const { last_complete_sweep } = dataset(db);
+          if (last_complete_sweep === null) return;
+          const bounds = db
+            .prepare<{ first: number | null; last: number | null }>(
+              'SELECT MIN(year) AS first, MAX(year) AS last FROM years',
             )
-            .all(...bindings)
-            .map(({ summary }) => readSummary(summary));
+            .get();
+          const { completedAt } = readState(db);
+          return {
+            rows: candidateRows(db, query),
+            coverage: {
+              ...(bounds &&
+                bounds.first !== null &&
+                bounds.last !== null && {
+                  indexed_year_from: bounds.first,
+                  indexed_year_to: bounds.last,
+                }),
+              last_complete_sweep,
+              ...(completedAt && { last_refresh: completedAt }),
+            },
+          };
         });
       } catch (error) {
         if (!isIndexUnavailable(error)) throw error;
-        return undefined;
+        return;
       }
     },
     /** Opportunistic enrichment may use already committed pages of a cold index. */

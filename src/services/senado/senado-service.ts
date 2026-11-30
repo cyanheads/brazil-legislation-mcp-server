@@ -67,15 +67,20 @@ export async function listByNumber(
   type: string,
   number: string,
   signal: AbortSignal,
+  options?: MetadataOptions,
 ): Promise<NormSummary[]> {
   const tipo = validate(typeSchema, type, 'norm type');
   const numero = normalizeNumber(validate(numberSchema, number, 'norm number'));
   const family = new Set(expandTypeFamily(tipo));
-  const result = await readList(listUrl({ tipo, numero }), signal, (json) =>
-    verify(
-      decodeList(json),
-      (row) => row.type !== undefined && family.has(row.type) && row.number === numero,
-    ),
+  const result = await readList(
+    listUrl({ tipo, numero }),
+    signal,
+    (json) =>
+      verify(
+        decodeList(json),
+        (row) => row.type !== undefined && family.has(row.type) && row.number === numero,
+      ),
+    options,
   );
   return result.value;
 }
@@ -84,24 +89,32 @@ async function readExact(
   url: URL,
   signal: AbortSignal,
   matches: (record: NormRecord) => boolean,
+  options?: MetadataOptions,
 ): Promise<NormRecord[]> {
-  const result = await readDetail(url, signal, (json, observedAt) =>
-    verify(decodeDetail(json, observedAt), matches),
+  const result = await readDetail(
+    url,
+    signal,
+    (json, observedAt) => verify(decodeDetail(json, observedAt), matches),
+    options,
   );
   return verify(result.value, matches);
 }
 
 /** Read exact detail by ID, URN, numbered citation, or full signature date and sequence. */
-export async function detail(selector: DirectSelector, signal: AbortSignal): Promise<NormRecord[]> {
+export async function detail(
+  selector: DirectSelector,
+  signal: AbortSignal,
+  options?: MetadataOptions,
+): Promise<NormRecord[]> {
   if (selector.kind === 'id') {
     const id = validate(digits, selector.id, 'record ID');
-    return readExact(new URL(`${id}.json`, api), signal, (row) => row.id === id);
+    return readExact(new URL(`${id}.json`, api), signal, (row) => row.id === id, options);
   }
   if (selector.kind === 'urn') {
     const urn = validate(z.string().regex(/^urn:lex:br:[^\s/?#]+$/u), selector.urn, 'LexML URN');
     const url = new URL('urn.json', api);
     url.searchParams.set('urn', urn);
-    return readExact(url, signal, (row) => row.urn === urn);
+    return readExact(url, signal, (row) => row.urn === urn, options);
   }
   const type = validate(typeSchema, selector.type, 'norm type');
   const route = typedRouteSigla(type);
@@ -112,7 +125,7 @@ export async function detail(selector: DirectSelector, signal: AbortSignal): Pro
     const year = String(validate(yearSchema, selector.year, 'signature year'));
     const expected = (row: NormRecord) =>
       matchesType(row) && row.number === number && row.date_signed.slice(0, 4) === year;
-    return readExact(new URL(`${route}/${number}/${year}.json`, api), signal, expected);
+    return readExact(new URL(`${route}/${number}/${year}.json`, api), signal, expected, options);
   }
   const date = validate(z.iso.date(), selector.date, 'signature date');
   const compactDate = date.replaceAll('-', '');
@@ -124,6 +137,7 @@ export async function detail(selector: DirectSelector, signal: AbortSignal): Pro
       new URL(`${route}/${compactDate}/${sequence}.json`, api),
       signal,
       expected,
+      options,
     );
     return records.filter((record) => record.number === undefined);
   }
@@ -132,6 +146,7 @@ export async function detail(selector: DirectSelector, signal: AbortSignal): Pro
     listUrl({ tipo: type, data: compactDate }),
     signal,
     (json) => verify(decodeList(json), (row) => matchesType(row) && row.date_signed === date),
+    options,
   );
   const records: NormRecord[] = [];
   for (const row of rows) {
@@ -140,6 +155,7 @@ export async function detail(selector: DirectSelector, signal: AbortSignal): Pro
       new URL(`${row.id}.json`, api),
       signal,
       (record) => record.id === row.id && matchesType(record) && record.date_signed === date,
+      options,
     );
     records.push(...candidates.filter((record) => record.number === undefined));
   }

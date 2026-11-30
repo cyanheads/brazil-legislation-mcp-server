@@ -2,7 +2,7 @@
   "name": "@cyanheads/brazil-legislation-mcp-server",
   "version": "0.1.1",
   "mcpName": "io.github.cyanheads/brazil-legislation-mcp-server",
-  "description": "Search Brazilian federal legislation, read legal texts, and trace amendments via MCP. STDIO or Streamable HTTP.",
+  "description": "Search Brazilian federal legislation, read published and consolidated texts, and trace amendments by provision via MCP. STDIO or Streamable HTTP.",
   "type": "module",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",

@@ -1,0 +1,346 @@
+/** @fileoverview Exercises change history at the MCP contract and Senado fetch boundaries. */
+import type { z } from '@cyanheads/mcp-ts-core';
+import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+
+const id = '27457334';
+const alteration = 'Declaração de Alteração Provisória';
+const ordinary = 'Alteração';
+const fixture = {
+  id,
+  identificacao: {
+    tipo: 'LEI-n',
+    descricao: 'Lei Numerada',
+    numero: '13709',
+    norma: 'LEI-13709-2018-08-14',
+    normaNome: 'Lei nº 13.709 de 14/08/2018',
+    dataassinatura: '14/08/2018',
+  },
+  vides: {
+    vide: [
+      {
+        codnormaposterior: '30762959',
+        nomeNormaPosterior: 'Medida Provisória nº 869 de 27/12/2018',
+        datAssinatura: '27/12/2018',
+        comentario: alteration,
+        itens: {
+          item: [
+            { dispositivo: 'Art. 26, § 1, Inciso 2', comentario: ordinary },
+            { dispositivo: 'Art. 55', comentario: 'Revogação' },
+            { dispositivo: 'Art. 26-A', comentario: 'Revogação Vetada' },
+            { dispositivo: 'Art. 26 do ADCT', comentario: 'Revogação vetada' },
+            { dispositivo: 'Anexo I, Art. 26', comentario: 'Ação exclusiva da fonte' },
+            { dispositivo: 'Arts. 26 a 28', comentario: ordinary },
+          ],
+        },
+      },
+      {
+        codnormaposterior: '30762960',
+        nomeNormaPosterior: 'Ato sem classe conhecida',
+        comentario: 'Relação exclusiva da fonte',
+      },
+    ],
+  },
+  edivs: {
+    ediv: {
+      codnormaAnterior: '613730',
+      nomeNormaAnterior: 'Lei nº 12.965 de 23/04/2014',
+      comentario: alteration,
+      itens: { item: { dispositivo: 'Art. 26', comentario: ordinary } },
+    },
+  },
+};
+
+let tool: typeof import('@/mcp-server/tools/definitions/get-changes.tool.js').getChanges;
+let mirror: typeof import('@/services/mirror/mirror.js').mirror;
+
+beforeEach(async () => {
+  vi.resetModules();
+  // A file cannot hold a legislation database or refreshed reference snapshot.
+  vi.stubEnv('BRLAW_DATA_DIR', new URL(import.meta.url).pathname);
+  ({ getChanges: tool } = await import('@/mcp-server/tools/definitions/get-changes.tool.js'));
+  ({ mirror } = await import('@/services/mirror/mirror.js'));
+});
+
+afterEach(async () => {
+  await mirror.close();
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+});
+
+function network(record: unknown = fixture) {
+  const fetch = vi.fn((url: URL) => {
+    if (url.href !== `https://legis.senado.leg.br/dadosabertos/legislacao/${id}.json`)
+      throw new Error(`Unexpected URL: ${url.href}`);
+    return Response.json({ DetalheDocumento: { documentos: { documento: record } } });
+  });
+  vi.stubGlobal('fetch', fetch);
+  return fetch;
+}
+
+function text(result: Awaited<ReturnType<typeof runToolContract>>) {
+  const [block] = result.content;
+  expect(result.content).toHaveLength(1);
+  if (block?.type !== 'text') throw new Error('Expected one text block');
+  return block.text;
+}
+
+async function call(input: z.input<typeof tool.input>) {
+  const result = await runToolContract(tool, input);
+  expect(result.isError, text(result)).not.toBe(true);
+  expect(JSON.parse(text(result))).toEqual(JSON.parse(JSON.stringify(result.structuredContent)));
+  return tool.output.parse(result.structuredContent);
+}
+
+it('preserves whole-norm edges, unparsed source addresses and outgoing ownership in norm-only calls', async () => {
+  network();
+  const page = await call({ norm: id, direction: 'both', view: 'by_article', actions: [] });
+  expect(page).toMatchObject({
+    total: 8,
+    unclassified_count: 1,
+    notices: [],
+    rows: expect.arrayContaining([
+      {
+        norm_id: '613730',
+        address: 'Art. 26',
+        acts: [expect.objectContaining({ direction: 'changes' })],
+      },
+      {
+        norm_id: id,
+        address: null,
+        acts: [expect.objectContaining({ items: [], kind: 'Relação exclusiva da fonte' })],
+      },
+      {
+        norm_id: id,
+        address: 'Arts. 26 a 28',
+        acts: [
+          expect.objectContaining({
+            items: [
+              {
+                address: 'Arts. 26 a 28',
+                senado_address: 'Arts. 26 a 28',
+                action: ordinary,
+                changes_text: true,
+              },
+            ],
+          }),
+        ],
+      },
+    ]),
+  });
+  expect(await call({ norm: id, actions: ['Acréscimo'] })).toMatchObject({ total: 0, rows: [] });
+});
+
+async function failure(
+  input: z.input<typeof tool.input>,
+  code: number,
+  reason: string | undefined,
+  hint: string,
+) {
+  const result = await runToolContract(tool, input);
+  expect(result.isError, text(result)).toBe(true);
+  expect(result.structuredContent).toMatchObject({
+    error: { code, ...(reason && { data: { reason } }) },
+  });
+  expect(text(result)).toContain(hint);
+  return result;
+}
+
+it('scopes incoming changes by component and namespace before grouping and classification', async () => {
+  network();
+  const article = await call({ norm: `${id}, art. 26`, view: 'by_article' });
+  expect(article).toMatchObject({
+    provision: 'Art. 26',
+    total: 1,
+    unclassified_count: 0,
+    rows: [
+      {
+        norm_id: id,
+        address: 'Art. 26, § 1º, II',
+        acts: [
+          { items: [{ address: 'Art. 26, § 1º, II', senado_address: 'Art. 26, § 1, Inciso 2' }] },
+        ],
+      },
+    ],
+    notices: [expect.stringMatching(/whole-norm.*unplaced/i)],
+  });
+  expect(await call({ norm: `${id}, art. 55` })).toMatchObject({
+    provision: 'Art. 55',
+    rows: [{ items: [{ address: 'Art. 55', action: 'Revogação' }] }],
+  });
+  expect(await call({ norm: `${id}, art. 26 do ADCT` })).toMatchObject({
+    provision: 'ADCT, Art. 26',
+    rows: [{ items: [{ address: 'ADCT, Art. 26', action: 'Revogação vetada' }] }],
+  });
+  expect(await call({ norm: `${id}, Anexo I` })).toMatchObject({
+    provision: 'Anexo I',
+    rows: [{ items: [{ address: 'ANEXO I, Art. 26', action: 'Ação exclusiva da fonte' }] }],
+  });
+  expect(await call({ norm: `${id}, art. 99` })).toMatchObject({
+    provision: 'Art. 99',
+    rows: [],
+    total: 0,
+    unclassified_count: 0,
+  });
+});
+
+it('validates folded labels independently and preserves exact source spellings', async () => {
+  const fetch = network();
+  expect(
+    await call({
+      norm: id,
+      actions: ['REVOGACAO'],
+      relation_kinds: ['declaracao de alteracao provisoria'],
+    }),
+  ).toMatchObject({
+    total: 1,
+    rows: [{ kind: alteration, items: [{ action: 'Revogação' }] }],
+  });
+  for (const action of ['Revogação Vetada', 'Revogação vetada', 'Ação exclusiva da fonte']) {
+    expect(await call({ norm: id, actions: [action] })).toMatchObject({
+      rows: [{ items: [{ action }] }],
+    });
+  }
+  expect(await call({ norm: id, relation_kinds: ['Relação exclusiva da fonte'] })).toMatchObject({
+    rows: [{ kind: 'Relação exclusiva da fonte' }],
+  });
+  const unknown = await failure(
+    { norm: id, actions: ['Revogação', 'inventado'] },
+    JsonRpcErrorCode.InvalidParams,
+    'invalid_change_action',
+    'brlaw_list_reference',
+  );
+  expect(unknown.structuredContent).toMatchObject({
+    error: { data: { recovery: { hint: expect.stringContaining('actions') } } },
+  });
+  const collision = await failure(
+    { norm: id, actions: ['REVOGACAO VETADA'] },
+    JsonRpcErrorCode.InvalidParams,
+    'invalid_change_action',
+    'Revogação Vetada',
+  );
+  expect(text(collision)).toContain('Revogação vetada');
+  const relation = await failure(
+    { norm: id, relation_kinds: ['inventado'] },
+    JsonRpcErrorCode.InvalidParams,
+    'invalid_relation_kind',
+    'brlaw_list_reference',
+  );
+  expect(relation.structuredContent).toMatchObject({
+    error: { data: { recovery: { hint: expect.stringContaining('relations') } } },
+  });
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+it('reports source variants that collide with a folded reference label', async () => {
+  const [act] = fixture.vides.vide;
+  network({
+    ...fixture,
+    vides: {
+      vide: {
+        ...act,
+        itens: {
+          item: [
+            { dispositivo: 'Art. 55', comentario: 'Revogação' },
+            { dispositivo: 'Art. 56', comentario: 'REVOGAÇÃO' },
+          ],
+        },
+      },
+    },
+  });
+  const result = await failure(
+    { norm: id, actions: ['revogacao'] },
+    JsonRpcErrorCode.InvalidParams,
+    'invalid_change_action',
+    'Revogação',
+  );
+  expect(text(result)).toContain('REVOGAÇÃO');
+  expect(await call({ norm: id, actions: ['REVOGAÇÃO'] })).toMatchObject({
+    rows: [{ items: [{ address: 'Art. 56', action: 'REVOGAÇÃO' }] }],
+  });
+});
+
+it('keeps numbered incisos and items distinct in scope and grouping', async () => {
+  const [act] = fixture.vides.vide;
+  network({
+    ...fixture,
+    vides: {
+      vide: {
+        ...act,
+        itens: {
+          item: [
+            { dispositivo: 'Art. 26, Inciso 4000, Alínea a', comentario: ordinary },
+            { dispositivo: 'Art. 26, item 4000', comentario: ordinary },
+          ],
+        },
+      },
+    },
+  });
+  expect(await call({ norm: `${id}, Art. 26, Inciso 4000, alínea a` })).toMatchObject({
+    provision: 'Art. 26, Inciso 4000, alínea a',
+    total: 1,
+    rows: [{ items: [{ senado_address: 'Art. 26, Inciso 4000, Alínea a' }] }],
+  });
+  expect(await call({ norm: id, view: 'by_article' })).toMatchObject({
+    total: 2,
+    rows: [{ address: 'Art. 26, Inciso 4000, alínea a' }, { address: 'Art. 26, item 4000' }],
+  });
+});
+
+it('rejects scoped outgoing directions and invalid page inputs', async () => {
+  network();
+  for (const direction of ['changes', 'both'] as const) {
+    await failure(
+      { norm: `${id}, art. 55`, direction },
+      JsonRpcErrorCode.InvalidParams,
+      'invalid_change_direction',
+      'changed_by',
+    );
+  }
+  await failure({ norm: id, limit: 0 }, JsonRpcErrorCode.InvalidParams, undefined, 'limit');
+});
+
+it('binds continuation to scope even when a narrower provision selects the same rows', async () => {
+  const [act] = fixture.vides.vide;
+  network({
+    ...fixture,
+    vides: {
+      vide: {
+        ...act,
+        itens: {
+          item: Array.from({ length: 201 }, (_, index) => ({
+            dispositivo: `Art. 26, § 1, Inciso ${index + 1}`,
+            comentario: ordinary,
+          })),
+        },
+      },
+    },
+  });
+  const input = { norm: `${id}, Art. 26`, view: 'by_article', limit: 250 } as const;
+  const page = await call(input);
+  expect(page).toMatchObject({
+    provision: 'Art. 26',
+    total: 201,
+    limit: 200,
+    next_offset: 200,
+    page_token: expect.any(String),
+  });
+  expect(page.rows).toHaveLength(200);
+  const next = { ...input, offset: 200, page_token: page.page_token };
+  expect(await call(next)).toMatchObject({
+    rows: [{ address: 'Art. 26, § 1º, CCI' }],
+    truncated: false,
+  });
+  expect(await call({ ...next, offset: 203 })).toMatchObject({
+    total: 201,
+    rows: [],
+    truncated: false,
+  });
+  await failure(
+    { ...next, norm: `${id}, Art. 26, § 1` },
+    JsonRpcErrorCode.Conflict,
+    'page_changed',
+    'Restart at offset 0',
+  );
+});

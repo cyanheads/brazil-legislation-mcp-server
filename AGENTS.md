@@ -15,6 +15,8 @@
 
 Six read-only tools expose Brazilian federal legislation. See [the README](./README.md) for the caller contract and [the design](./docs/design.md) for source boundaries.
 
+Set `BRLAW_DATA_DIR=.mirror` to exercise indexed search and citation summaries against the local sweep. Query-free single-year listings try Senado first and can fall back to an observed year in the completed index. Detail, text, and change history require live sources. Senado, Planalto, and LexML have timed out at TCP connect from a US residential network while answering a US datacenter.
+
 ---
 
 ## Core Rules
@@ -198,6 +200,7 @@ When you complete a skill's checklist, check the boxes and add a completion time
 | `bun run changelog:build` | Regenerate `CHANGELOG.md` from `changelog/*.md` |
 | `bun run changelog:check` | Verify `CHANGELOG.md` is in sync (used by devcheck) |
 | `bun run bundle` | Build, pack, and clean a `.mcpb` for one-click Claude Desktop install |
+| `node dist/mirror-cli.js init` | Build the local index in `BRLAW_DATA_DIR` (`refresh` and `verify` update or check it); published as the `brazil-legislation-mirror` bin |
 
 **CI is one file.** `.github/workflows/codeql.yml` (scaffolded) is the only GitHub Actions workflow: CodeQL is GitHub-owned end to end, and the file runs only while the repo's CodeQL *default setup* is turned off. Verification — `devcheck`, tests, the release gates — runs locally; don't add a workflow that re-runs it.
 

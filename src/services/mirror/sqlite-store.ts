@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { serviceUnavailable } from '@cyanheads/mcp-ts-core/errors';
+import { invalidParams, serviceUnavailable } from '@cyanheads/mcp-ts-core/errors';
 import type {
   MirrorRow,
   MirrorStore,
@@ -17,6 +17,7 @@ import type {
   SyncState,
 } from '@cyanheads/mcp-ts-core/mirror';
 import { z } from 'zod';
+import type { EmentaMode } from './project-ementa.js';
 import { schema } from './schema.js';
 import { decodeYearCursor } from './year-cursor.js';
 
@@ -34,6 +35,8 @@ const columns = [
   'aliases',
   'summary',
 ] as const;
+
+type SearchRow = MirrorRow & { excerptStart?: number };
 
 const stateSchema = z.object({
   status: z.enum(['pending', 'in_progress', 'complete', 'error']),
@@ -158,6 +161,7 @@ function column(key: string): string {
 export function queryRows(
   db: SqliteHandle,
   { filters = [], sort, match, limit, offset }: QueryOptions,
+  ementa?: EmentaMode,
 ) {
   const source = match ? 'norms_fts JOIN norms n ON n.rowid = norms_fts.rowid' : 'norms n';
   const predicates: string[] = [];
@@ -185,12 +189,56 @@ export function queryRows(
       : sort && sort !== 'relevance'
         ? `${column(sort.column)} ${sort.direction === 'desc' ? 'DESC' : 'ASC'}, n.id`
         : 'n.rowid';
-  return {
-    total: countNorms(db, `SELECT count(*) AS count FROM ${source} ${where}`, params),
-    rows: db
-      .prepare<MirrorRow>(`SELECT n.* FROM ${source} ${where} ORDER BY ${order} LIMIT ? OFFSET ?`)
-      .all(...params, limit, offset),
-  };
+  try {
+    const total = countNorms(db, `SELECT count(*) AS count FROM ${source} ${where}`, params);
+    const matchContext = match && ementa !== 'full';
+    const rows = db
+      .prepare<MirrorRow & { indexRowId?: number }>(
+        `SELECT n.*${matchContext ? ', n.rowid AS indexRowId' : ''} FROM ${source} ${where} ORDER BY ${order} LIMIT ? OFFSET ?`,
+      )
+      .all(...params, limit, offset);
+    const excerptRows = matchContext
+      ? rows
+          .filter(({ stf }) => ementa === 'snippet' || stf === 1)
+          .map(({ indexRowId }) => indexRowId)
+      : [];
+    const context = new Map(
+      excerptRows.length > 0 && match
+        ? db
+            .prepare<{ rowid: number; marked: string }>(
+              `SELECT rowid, highlight(norms_fts, 0, char(1), '') AS marked FROM norms_fts
+               WHERE norms_fts MATCH ? AND rowid IN (SELECT value FROM json_each(?))`,
+            )
+            .all(match, JSON.stringify(excerptRows))
+            .map(({ rowid, marked }) => [rowid, marked] as const)
+        : [],
+    );
+    return {
+      total,
+      rows: rows.map<SearchRow>(({ indexRowId, ...row }) => {
+        const markedEmenta = indexRowId === undefined ? undefined : context.get(indexRowId);
+        const folded = row.ementa;
+        if (markedEmenta === undefined || typeof folded !== 'string' || markedEmenta === folded)
+          return row;
+        // The first inserted marker identifies the original position even when that text repeats.
+        let start = 0;
+        while (start < folded.length && markedEmenta[start] === folded[start]) start++;
+        return { ...row, excerptStart: folded.slice(0, start).split(' ').length - 1 };
+      }),
+    };
+  } catch (error) {
+    if (
+      match &&
+      error instanceof Error &&
+      /fts5 expression tree is too large|fts5: parser stack overflow/iu.test(error.message)
+    )
+      throw invalidParams(
+        'The legislation search query exceeds the index expression limit.',
+        { reason: 'invalid_query' },
+        { cause: error },
+      );
+    throw error;
+  }
 }
 
 /** Catch database failures at the optional index boundary. */

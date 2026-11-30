@@ -1,6 +1,7 @@
 /** @fileoverview Classification completeness and hierarchical ordering of recorded provisions. */
 import { expect, it } from 'vitest';
 import { actClass, projectChanges } from '../../../src/domain/changes/change-graph.js';
+import { parseProvision } from '../../../src/domain/citations/provision.js';
 import type { NormRecord } from '../../../src/services/senado/types.js';
 
 const record: NormRecord = {
@@ -46,4 +47,33 @@ it('counts unclassified acts before class selection and orders equivalent inciso
   expect(article).toMatchObject({
     rows: [{ address: 'Art. 1º, IV' }, { address: 'Art. 1º, V' }, { address: 'Art. 1º, IX' }],
   });
+});
+
+it('uses explicit Senado caput placement without attributing the paragraph sibling', () => {
+  const [edge] = record.relations;
+  if (!edge) throw new Error('Expected a fixture relation');
+  const provision = parseProvision('Art. 23, caput');
+  if (!provision) throw new Error('Expected a valid fixture address');
+  const graph = projectChanges(
+    {
+      ...record,
+      relations: [
+        {
+          ...edge,
+          items: ['Art. 23, caput, Inciso 2', 'Art. 23, § 1, Inciso 2'].map((dispositivo) => ({
+            dispositivo,
+            action: 'Alteração',
+          })),
+        },
+      ],
+    },
+    { direction: 'changed_by', view: 'by_act' },
+    new Map(),
+    provision,
+  );
+  expect(graph.rows).toMatchObject([
+    {
+      items: [{ address: 'Art. 23, II', senado_address: 'Art. 23, caput, Inciso 2' }],
+    },
+  ]);
 });

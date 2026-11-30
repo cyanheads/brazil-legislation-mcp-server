@@ -140,6 +140,10 @@ export const parsedSelector = z
     nickname: z.string().optional().describe('Portuguese nickname parsed from the selector.'),
     type: z.string().optional().describe('Senado type code parsed from a citation.'),
     number: z.string().optional().describe('Norm number parsed from a numbered citation.'),
+    reissue: z
+      .string()
+      .optional()
+      .describe('Reissue suffix of a provisional measure, such as 2 in MP 2.200-2.'),
     years: z
       .array(z.int())
       .optional()
@@ -216,7 +220,8 @@ export function pageInfo(
       reason: 'page_changed',
     });
   const limit = Math.min(input.limit, 200);
-  if (input.limit > limit) notices.push('The maximum page size is 200 rows.');
+  if (input.limit > limit)
+    notices.push(`Requested limit ${input.limit} exceeds the maximum page size; applied ${limit}.`);
   return {
     total,
     offset: input.offset,

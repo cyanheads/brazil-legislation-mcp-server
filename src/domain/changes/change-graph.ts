@@ -1,6 +1,6 @@
 /** @fileoverview Projects Senado relation edges into amendment history and dated text evidence. */
 import type { NormRecord, NormSummary, RawRelation } from '../../services/senado/types.js';
-import { parseProvision } from '../citations/provision.js';
+import { type ProvisionAddress, parseProvision } from '../citations/provision.js';
 
 /** Recorded item actions used to identify changes to wording. Interpretation and veto are distinct. */
 export const textChangingActions = [
@@ -118,13 +118,40 @@ export interface ChangeFilters {
   view: 'by_act' | 'by_article';
 }
 
-/** Preserves whole-norm relations and groups outgoing provisions under their actual target. */
+function containsProvision(
+  wanted: ProvisionAddress,
+  actual: ProvisionAddress,
+  source: string,
+): boolean {
+  // A standalone annex is parsed as a component while its internal articles use a scope.
+  if (
+    !wanted.scope &&
+    wanted.components.length === 1 &&
+    wanted.components[0]?.kind === 'annex' &&
+    actual.scope === wanted.address.toUpperCase()
+  )
+    return true;
+  return (
+    wanted.scope === actual.scope &&
+    wanted.components.every((part, index) => {
+      const candidate = actual.components[index];
+      if (!candidate) return false;
+      // The canonical parser omits caput before a child component.
+      if (part.kind === 'caput' && /\bcaput\b/iu.test(source)) return true;
+      return part.kind === candidate.kind && part.value === candidate.value;
+    })
+  );
+}
+
+/** Groups outgoing provisions under their actual target and scopes only placed incoming items. */
 export function projectChanges(
   record: NormRecord,
   filters: ChangeFilters,
   identities: Map<string, NormSummary>,
+  provision?: ProvisionAddress,
 ) {
   const unclassified = new Set<string>();
+  let omittedUnplaced = false;
   const byAct = record.relations
     .flatMap((edge) => {
       if (filters.direction !== 'both' && filters.direction !== edge.direction) return [];
@@ -134,19 +161,34 @@ export function projectChanges(
       if (filters.relation_kinds?.length && !filters.relation_kinds.includes(edge.kind)) return [];
       const sigla = identities.get(edge.act_id)?.type;
       const classification = actClass(edge.act_name, sigla);
+      const includesClass =
+        !filters.act_classes?.length || filters.act_classes.includes(classification);
+      if (provision && !edge.items.length && !filters.actions?.length)
+        omittedUnplaced ||= includesClass;
       const items = edge.items
         .filter((i) => !filters.actions?.length || filters.actions.includes(i.action))
-        .map((item) => ({
-          address:
-            parseProvision(item.dispositivo)?.address ?? item.source_address ?? item.dispositivo,
-          senado_address: item.source_address ?? item.dispositivo,
-          action: item.action,
-          changes_text: wording.has(item.action),
-          ...(item.note && { note: item.note }),
-        }));
-      if (filters.actions?.length && items.length === 0) return [];
+        .flatMap((item) => {
+          const address = parseProvision(item.dispositivo);
+          if (provision) {
+            if (!address) {
+              omittedUnplaced ||= includesClass;
+              return [];
+            }
+            if (!containsProvision(provision, address, item.dispositivo)) return [];
+          }
+          return [
+            {
+              address: address?.address ?? item.source_address ?? item.dispositivo,
+              senado_address: item.source_address ?? item.dispositivo,
+              action: item.action,
+              changes_text: wording.has(item.action),
+              ...(item.note && { note: item.note }),
+            },
+          ];
+        });
+      if ((provision || filters.actions?.length) && items.length === 0) return [];
       if (classification === 'unclassified') unclassified.add(edge.act_id);
-      if (filters.act_classes?.length && !filters.act_classes.includes(classification)) return [];
+      if (!includesClass) return [];
       return [{ ...edge, ...(sigla && { sigla }), act_class: classification, items }];
     })
     .sort(
@@ -155,7 +197,8 @@ export function projectChanges(
         a.direction.localeCompare(b.direction) ||
         order.compare(a.act_id, b.act_id),
     );
-  if (filters.view === 'by_act') return { rows: byAct, unclassified_count: unclassified.size };
+  const summary = { unclassified_count: unclassified.size, omittedUnplaced };
+  if (filters.view === 'by_act') return { rows: byAct, ...summary };
   type Act = (typeof byAct)[number];
   const groups = new Map<
     string,
@@ -188,5 +231,5 @@ export function projectChanges(
   const rows = [...groups.values()]
     .sort((a, b) => order.compare(a.norm_id, b.norm_id) || order.compare(a.sort, b.sort))
     .map(({ sort: _, ...group }) => group);
-  return { rows, unclassified_count: unclassified.size };
+  return { rows, ...summary };
 }

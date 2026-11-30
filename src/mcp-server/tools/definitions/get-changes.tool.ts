@@ -2,8 +2,10 @@
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { projectChanges } from '../../../domain/changes/change-graph.js';
+import { resolveChangeLabels } from '../../../domain/changes/filter-labels.js';
 import { resolve } from '../../../domain/citations/resolve.js';
 import { mirror } from '../../../services/mirror/mirror.js';
+import { getReferenceSnapshot } from '../../../services/mirror/reference.js';
 import {
   annotations,
   dateRange,
@@ -98,7 +100,7 @@ const act = z
 
 export const getChanges = tool('brlaw_get_changes', {
   description:
-    'Trace acts affecting a federal norm, or earlier norms it changed. Group by act or provision, filter by dates, STF ruling class or Senado action, and continue with next_offset.',
+    'Trace acts affecting a federal norm or a selected provision, or earlier norms it changed. Group by act or provision, filter by dates, STF ruling class or Senado action, and continue with next_offset.',
   annotations,
   errors: [
     {
@@ -114,6 +116,24 @@ export const getChanges = tool('brlaw_get_changes', {
       thrownBy: 'service',
       when: 'A citation component is outside Senado’s accepted range.',
       recovery: 'Check the four-digit signature year or use a Senado ID.',
+    },
+    {
+      reason: 'invalid_change_direction',
+      code: JsonRpcErrorCode.InvalidParams,
+      when: 'A provision is supplied for outgoing or bidirectional history.',
+      recovery: 'Use direction changed_by for provision history, or pass the norm alone.',
+    },
+    {
+      reason: 'invalid_change_action',
+      code: JsonRpcErrorCode.InvalidParams,
+      when: 'An item action label is unknown or has multiple case- or accent-insensitive matches.',
+      recovery: 'Call brlaw_list_reference with topic actions for exact Senado action labels.',
+    },
+    {
+      reason: 'invalid_relation_kind',
+      code: JsonRpcErrorCode.InvalidParams,
+      when: 'A relation label is unknown or has multiple case- or accent-insensitive matches.',
+      recovery: 'Call brlaw_list_reference with topic relations for exact Senado relation labels.',
     },
     {
       reason: 'page_changed',
@@ -132,7 +152,9 @@ export const getChanges = tool('brlaw_get_changes', {
     },
   ],
   input: z.object({
-    norm: normInput,
+    norm: normInput.describe(
+      'Senado ID, exact LexML URN, Portuguese citation, or nickname such as LGPD. For changed_by, optionally append a single provision such as Art. 55.',
+    ),
     direction: directionSchema
       .default('changed_by')
       .describe(
@@ -144,11 +166,15 @@ export const getChanges = tool('brlaw_get_changes', {
     actions: z
       .array(z.string())
       .optional()
-      .describe('Exact Portuguese item action labels, such as Revogação.'),
+      .describe(
+        'Portuguese item action labels from brlaw_list_reference, such as Revogação. Exact spelling wins, otherwise case and accents are ignored for unique matches.',
+      ),
     relation_kinds: z
       .array(z.string())
       .optional()
-      .describe('Exact Portuguese relation labels from brlaw_list_reference.'),
+      .describe(
+        'Portuguese relation labels from brlaw_list_reference. Exact spelling wins, otherwise case and accents are ignored for unique matches.',
+      ),
     act_classes: z
       .array(actClassSchema)
       .optional()
@@ -169,6 +195,7 @@ export const getChanges = tool('brlaw_get_changes', {
     ...missFields,
     ...z.object(pageOutput).partial().shape,
     norm_id: z.string().optional().describe('Senado ID of the selected norm.'),
+    provision: z.string().optional().describe('Canonical provision selected for incoming history.'),
     filters: z
       .object({
         direction: directionSchema.describe('Effective relationship direction.'),
@@ -223,16 +250,47 @@ export const getChanges = tool('brlaw_get_changes', {
   }),
   async handler(input, ctx) {
     dateRange(input.date_from, input.date_to);
-    const hit = await resolve(input.norm, ctx.signal);
+    const { provisionAddress: provision, ...hit } = await resolve(input.norm, ctx.signal);
+    if (provision && input.direction !== 'changed_by')
+      throw ctx.fail('invalid_change_direction', 'A provision can only scope changed_by history.');
     if (!hit.found) return hit;
     const { norm: _norm, limit, offset, page_token, ...filters } = input;
     const record = hit.record;
+    const selection = { ...filters };
+    if (filters.actions?.length || filters.relation_kinds?.length) {
+      const ref = await getReferenceSnapshot();
+      for (const [field, topic, observed] of [
+        [
+          'actions',
+          'actions',
+          () => record.relations.flatMap((edge) => edge.items.map((item) => item.action)),
+        ],
+        ['relation_kinds', 'relations', () => record.relations.map((edge) => edge.kind)],
+      ] as const) {
+        const requested = filters[field];
+        if (!requested?.length) continue;
+        const match = resolveChangeLabels(requested, ref[topic], observed());
+        if (!match.valid) {
+          const label = JSON.stringify(match.label);
+          const message = match.candidates.length
+            ? `Ambiguous ${field} label ${label}. Use an exact spelling: ${match.candidates.join(', ')}.`
+            : `Unknown ${field} label ${label}.`;
+          if (field === 'actions') throw ctx.fail('invalid_change_action', message);
+          throw ctx.fail('invalid_relation_kind', message);
+        }
+        selection[field] = match.labels;
+      }
+    }
     const relations = record.relations.filter(
       (e) => filters.direction === 'both' || e.direction === filters.direction,
     );
     const ids = [...new Set(relations.map((e) => e.act_id))];
     const identities = new Map((await mirror.getByIds(ids, ctx.signal)).map((r) => [r.id, r]));
-    const { rows: all, unclassified_count } = projectChanges(record, filters, identities);
+    const {
+      rows: all,
+      unclassified_count,
+      omittedUnplaced,
+    } = projectChanges(record, selection, identities, provision);
     const filter_may_exclude_unclassified = Boolean(
       unclassified_count &&
         filters.act_classes?.length &&
@@ -242,15 +300,28 @@ export const getChanges = tool('brlaw_get_changes', {
     return {
       found: true,
       norm_id: record.id,
+      ...(provision && { provision: provision.address }),
       filters,
       rows,
       unclassified_count,
       filter_may_exclude_unclassified,
       ...pageInfo(
         { limit, offset, page_token },
-        ['brlaw_get_changes', record.id, filters, all, unclassified_count],
+        [
+          'brlaw_get_changes',
+          record.id,
+          filters,
+          all,
+          unclassified_count,
+          ...(provision ? [provision.key, omittedUnplaced] : []),
+        ],
         all.length,
         rows.length,
+        omittedUnplaced
+          ? [
+              'This scoped history excludes whole-norm relations or unplaced provision items. Request the norm alone to review all recorded changes.',
+            ]
+          : [],
       ),
     };
   },

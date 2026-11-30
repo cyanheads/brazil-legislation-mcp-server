@@ -158,12 +158,16 @@ export const getNorm = tool('brlaw_get_norm', {
       .describe('Newest signature date recorded among related acts.'),
   }),
   async handler(input, ctx) {
-    const result = await resolve(input.norm, ctx.signal);
-    if (!result.found) return result;
+    const page = { offset: input.lexml_doctrine_offset, limit: input.lexml_doctrine_limit };
+    const { provisionAddress: _, ...result } = await resolve(input.norm, ctx.signal, page);
+    if (!result.found)
+      return 'lexml' in result && result.lexml.status === 'available'
+        ? { ...result, truncated: result.lexml.doctrine.next_offset !== undefined }
+        : result;
     const r = result.record;
     const lexml =
       input.include_lexml && r.urn
-        ? await ficha(r.urn, ctx.signal, input.lexml_doctrine_offset, input.lexml_doctrine_limit)
+        ? await ficha(r.urn, ctx.signal, page.offset, page.limit)
         : undefined;
     const dates = r.relations.flatMap((e) => (e.date_signed ? [e.date_signed] : [])).sort();
     return {

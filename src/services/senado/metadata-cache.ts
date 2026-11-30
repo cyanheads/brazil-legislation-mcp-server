@@ -7,7 +7,11 @@ const maxEntries = 128;
 
 type Observation<T> = { value: T; observed_at: string };
 type MetadataEntry<T> = Observation<T> & { freshUntilMs: number; headers: Headers };
-export type MetadataOptions = { refresh?: boolean; unconditional?: boolean };
+export type MetadataOptions = {
+  refresh?: boolean;
+  unconditional?: boolean;
+  beforeRequest?: () => void;
+};
 
 function cacheControl(headers: Headers, name: string): string | undefined {
   for (const token of (headers.get('Cache-Control') ?? '').split(',')) {
@@ -45,6 +49,7 @@ export function metadataCache<T extends unknown[]>() {
     const lastModified = cached?.headers.get('Last-Modified');
     if (etag && !options?.unconditional) validators.set('If-None-Match', etag);
     if (lastModified && !options?.unconditional) validators.set('If-Modified-Since', lastModified);
+    options?.beforeRequest?.();
     const response = await request('senado', url, signal, {
       accept: 'application/json',
       refresh: options?.refresh === true || options?.unconditional === true,
