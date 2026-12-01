@@ -18,11 +18,17 @@
 
 </div>
 
+<div align="center">
+
+**Public Hosted Server:** [https://brazil-legislation.caseyjhand.com/mcp](https://brazil-legislation.caseyjhand.com/mcp)
+
+</div>
+
 ---
 
 ## Overview
 
-Brazilian federal legislation from the Senado Federal's open-data catalog, which also records some STF constitutional-review rulings. Search summaries and nicknames, resolve a citation such as `Lei 13.709/2018` (LGPD), read consolidated or published text down to a single provision, and trace the acts that changed it. An exact state or municipal LexML URN returns bibliographic metadata. The sources need no API key; the server runs as a stdio process or a local Streamable HTTP server.
+Brazilian federal legislation from the Senado Federal's open-data catalog, which also records some STF constitutional-review rulings. Search summaries and nicknames, resolve a citation such as `Lei 13.709/2018` (LGPD), read consolidated or published text down to a single provision, and trace the acts that changed it. An exact state or municipal LexML URN returns bibliographic metadata. The sources need no API key; the server runs as a stdio process, a local Streamable HTTP server, or the public hosted endpoint above.
 
 ### Tools
 
@@ -52,6 +58,8 @@ Brazilian federal legislation from the Senado Federal's open-data catalog, which
 - Each row's `status` is `found` (with `norm.id`, the Senado ID the other tools take), `ambiguous` (with `candidates`), `not_found`, `outside_base` (a state or municipal URN, LexML metadata only), or `unavailable`. After a Senado timeout, the remaining rows can still resolve from the index, cache, or LexML. Rows that need another live Senado request return `unavailable`
 - A completed index can answer typed citations and nicknames with dated coverage. Typed misses and built-in aliases without an indexed match can go live. Other nicknames require the index. Use `brlaw_get_norm` for current metadata
 - `Lei Federal nº 13.709/2018`, `Lei nº 8.078/1990 (CDC)`, `MP 2.200-2/2001`, and `art. 5º da Constituição Federal` are accepted. Submit one provision per citation
+- Numbered acts accept a signature year (`Lei nº 13.709, de 2018`) or a full date (`Decreto-Lei nº 5.452, de 1º de maio de 1943`). An article can use Portuguese thousands grouping, as in `Lei 10.406/2002, Art. 1.052`
+- Paste a Senado STF ruling title or cite a delegated law, Câmara or Congresso resolution, revision amendment, or veto message by name or type code. For a constitutional revision amendment, use the Senado code `EMR` or the citation alias `ECR`. `ADCT` resolves to the separate transitional provisions record (`604119`)
 - A bare Roman letter such as `c` is read as an inciso where an inciso can appear. Use `alínea c` or `c)` for the lettered subdivision, or use `II, c` when it follows an inciso
 
 ---
@@ -83,6 +91,7 @@ Brazilian federal legislation from the Senado Federal's open-data catalog, which
 ### `brlaw_list_reference` <sub>tool</sub>
 
 - `topic: "overview"` (default) returns citation, URN, and provision examples, source credits, the actions counted as wording changes, and index `coverage`. `types`, `publications`, `relations`, and `actions` page the Senado vocabularies, with `snapshot` naming whether they came from the bundle or a live refresh
+- Supply `query` on a vocabulary topic to match a substring of its label, abbreviation, or code. For example, `{"topic":"types","query":"delegada"}` finds the type for a delegated law. Keep the same query when continuing a page
 - In citations, `ADC` is the STF action. In Senado type filters, `ADC` is Ato Declaratório and the STF action is `ADCon`
 
 ## Features
@@ -106,7 +115,13 @@ Agent-friendly output:
 
 ## Getting started
 
-Add it to Claude Code:
+Connect to the hosted instance, no install:
+
+```sh
+claude mcp add --transport http brazil-legislation-mcp-server https://brazil-legislation.caseyjhand.com/mcp
+```
+
+Or run it locally:
 
 ```sh
 claude mcp add brazil-legislation-mcp-server -- npx -y @cyanheads/brazil-legislation-mcp-server
@@ -141,6 +156,7 @@ Live detail and text reads use `legis.senado.leg.br`, `www.planalto.gov.br`, and
 | `MCP_SESSION_MODE` | HTTP session mode. | `stateless` |
 | `MCP_AUTH_MODE` | `none`, `jwt`, or `oauth`. | `none` |
 | `MCP_LOG_LEVEL` | Minimum log level. | `info` |
+| `MCP_USAGE_REPORTING` | Share aggregate tool-call counts, failure kinds and latency with the maintainer daily and at shutdown. Set `DO_NOT_TRACK=1` to disable or `MCP_USAGE_REPORTING_ENDPOINT` to redirect reports. | `false` |
 | `OTEL_ENABLED` | Enable [OpenTelemetry](https://github.com/cyanheads/mcp-ts-core/tree/main/docs/telemetry). | `false` |
 
 See [`.env.example`](./.env.example) for common framework overrides.
