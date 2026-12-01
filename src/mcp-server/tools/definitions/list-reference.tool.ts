@@ -2,6 +2,7 @@
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { textChangingActions } from '../../../domain/changes/change-graph.js';
+import { foldSearchText } from '../../../services/mirror/fold-search-text.js';
 import { mirror } from '../../../services/mirror/mirror.js';
 import { getReferenceSnapshot } from '../../../services/mirror/reference.js';
 import {
@@ -18,14 +19,20 @@ import {
 const topics = ['overview', 'types', 'publications', 'relations', 'actions'] as const;
 export const listReference = tool('brlaw_list_reference', {
   description:
-    'Look up Senado type codes, publication kinds, relation labels and item actions, or inspect citation syntax and index coverage. Choose a topic for paged vocabulary rows. ADC denotes Ato Declaratório in type filters and ADCon denotes the STF ruling.',
+    'Look up Senado type codes, publication kinds, relation labels and item actions, or inspect citation syntax and index coverage. Choose a vocabulary topic to browse or filter by query. ADC denotes Ato Declaratório in type filters and ADCon denotes the STF ruling.',
   annotations,
   errors: [
+    {
+      reason: 'invalid_reference_query',
+      code: JsonRpcErrorCode.InvalidParams,
+      when: 'A query is blank or used with the overview topic.',
+      recovery: 'Provide a nonblank query with topic types, publications, relations, or actions.',
+    },
     {
       reason: 'page_changed',
       code: JsonRpcErrorCode.Conflict,
       thrownBy: 'service',
-      when: 'The topic or vocabulary snapshot changed between pages.',
+      when: 'The topic, query or vocabulary snapshot changed between pages.',
       recovery: 'Request the first vocabulary page again without page_token.',
     },
   ],
@@ -35,6 +42,12 @@ export const listReference = tool('brlaw_list_reference', {
       .default('overview')
       .describe(
         'overview gives coverage and syntax. types, publications, relations and actions list their respective Senado vocabularies.',
+      ),
+    query: z
+      .string()
+      .optional()
+      .describe(
+        'Nonblank literal substring of a vocabulary label, abbreviation or code, ignoring case and accents. Use with types, publications, relations or actions.',
       ),
     ...pageInput,
   }),
@@ -108,9 +121,12 @@ export const listReference = tool('brlaw_list_reference', {
   }),
   async handler(input, ctx) {
     ctx.signal.throwIfAborted();
+    const { topic, offset, limit } = input;
+    const query = input.query === undefined ? undefined : foldSearchText(input.query);
+    if (query === '' || (query !== undefined && topic === 'overview'))
+      throw ctx.fail('invalid_reference_query', 'A nonblank query requires a vocabulary topic.');
     const ref = await getReferenceSnapshot();
     const snapshot = { source: ref.source, observed_at: ref.observed_at };
-    const { topic, offset, limit } = input;
     if (topic === 'overview') {
       const { observed_years: _, ...coverage } = await mirror.status();
       return {
@@ -169,7 +185,16 @@ export const listReference = tool('brlaw_list_reference', {
         ...pageInfo(input, ['brlaw_list_reference', topic, snapshot], 0, 0),
       };
     }
-    const all = ref[topic];
+    const vocabulary = ref[topic];
+    const all =
+      query === undefined
+        ? vocabulary
+        : vocabulary.filter(
+            ({ code, label, sigla }) =>
+              code.includes(query) ||
+              foldSearchText(label).includes(query) ||
+              (sigla !== undefined && foldSearchText(sigla).includes(query)),
+          );
     const rows = all.slice(offset, offset + Math.min(limit, 200)).map((r) => ({
       ...r,
       ...(topic === 'actions' && {
@@ -183,7 +208,15 @@ export const listReference = tool('brlaw_list_reference', {
       topic,
       snapshot,
       rows,
-      ...pageInfo(input, ['brlaw_list_reference', topic, snapshot], all.length, rows.length),
+      ...pageInfo(
+        input,
+        ['brlaw_list_reference', topic, snapshot, ...(query === undefined ? [] : [query])],
+        all.length,
+        rows.length,
+        query !== undefined && all.length === 0
+          ? ['No vocabulary entries matched. Broaden or remove the query and retry.']
+          : [],
+      ),
     };
   },
   format: jsonContent,
