@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.2.1](changelog/0.2.x/0.2.1.md) — 2026-12-01
+
+Resolve more Senado citations and preserve the structure of published and consolidated legislative text.
+
 ## [0.2.0](changelog/0.2.x/0.2.0.md) — 2026-11-30 · ⚠️ Breaking
 
 Resolve citations from the local index and trace incoming amendments by provision.

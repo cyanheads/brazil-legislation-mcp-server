@@ -1,6 +1,6 @@
 # brazil-legislation-mcp-server - Directory Structure
 
-Generated on: 2026-11-30 21:06:54
+Generated on: 2026-12-01 16:57:02
 
 ```text
 brazil-legislation-mcp-server/
@@ -197,6 +197,7 @@ brazil-legislation-mcp-server/
 │   │   ├── changes/
 │   │   │   └── change-graph.test.ts
 │   │   └── citations/
+│   │       ├── grouped-citation.test.ts
 │   │       └── provision.test.ts
 │   ├── fuzz/
 │   ├── integration/
@@ -210,6 +211,7 @@ brazil-legislation-mcp-server/
 │   │   │   ├── provision-refs.test.ts
 │   │   │   └── senado-service.test.ts
 │   │   └── text/
+│   │       ├── planalto-identity.test.ts
 │   │       ├── provenance.test.ts
 │   │       └── text-service.test.ts
 │   ├── smoke/
@@ -217,6 +219,7 @@ brazil-legislation-mcp-server/
 │       ├── citation-lookup.test.ts
 │       ├── get-changes.test.ts
 │       ├── legislation-contract.test.ts
+│       ├── list-reference.test.ts
 │       └── search-norms.test.ts
 ├── .dockerignore
 ├── .env.example
