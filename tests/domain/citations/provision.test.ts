@@ -75,3 +75,16 @@ it.each(['Disposições gerais da lei', 'Art. 26, IIX', 'Art. 26, II, § 1º', '
   'does not accept an incomplete or noncanonical address %s',
   (address) => expect(parseProvision(address)).toBeUndefined(),
 );
+
+it.each([
+  ['Art. 1.052.', 'Art. 1052', '/article:1052'],
+  ['Art. 1.052-A, § 1º, II', 'Art. 1052-A, § 1º, II', '/article:1052-A/paragraph:1/inciso:2'],
+  ['Article 1.052.001', 'Art. 1052001', '/article:1052001'],
+])('normalizes the grouped article in %s', (input, address, key) =>
+  expect(parseProvision(input)).toMatchObject({ address, key }),
+);
+
+it.each(['Art. 1.05', 'Art. 1.0522', 'Art. 1052.123', 'Art. 1..052', 'Art. 1.052.02'])(
+  'rejects malformed grouped articles in %s',
+  (input) => expect(parseProvision(input)).toBeUndefined(),
+);

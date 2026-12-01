@@ -23,13 +23,13 @@ const classes = [
   ],
   ['provisional_measure', /^MPV(?:-|$)/u, /^Medida Provisória\b/iu],
   ['veto_message', /^MSV/u, /^Mensagem de Veto\b/iu],
-  ['constitutional_amendment', /^(?:EMC|ECR)(?:-|$)/u, /^Emenda Constitucional\b/iu],
+  ['constitutional_amendment', /^(?:EMC|EMR|ECR)(?:-|$)/u, /^Emenda Constitucional\b/iu],
   ['legislative_decree', /^DLG(?:-|$)/u, /^Decreto Legislativo\b/iu],
   ['decree_law', /^DEL(?:-|$)/u, /^Decreto[- ]Lei\b/iu],
   ['decree', /^DEC(?:-|$)/u, /^Decreto\b/iu],
   ['complementary_law', /^LCP(?:-|$)/u, /^Lei Complementar\b/iu],
   ['law', /^(?:LEI|LDL)(?:-|$)/u, /^Lei\b/iu],
-  ['resolution', /^RSF(?:-|$)/u, /^Resolução\b/iu],
+  ['resolution', /^(?:RSF|RCD|RCN)(?:-|$)/u, /^Resolução\b/iu],
 ] as const;
 
 export function actClass(
@@ -122,6 +122,7 @@ function containsProvision(
   wanted: ProvisionAddress,
   actual: ProvisionAddress,
   source: string,
+  standaloneAdct: boolean,
 ): boolean {
   // A standalone annex is parsed as a component while its internal articles use a scope.
   if (
@@ -131,8 +132,10 @@ function containsProvision(
     actual.scope === wanted.address.toUpperCase()
   )
     return true;
+  const wantedScope = standaloneAdct && wanted.scope === 'ADCT' ? undefined : wanted.scope;
+  const actualScope = standaloneAdct && actual.scope === 'ADCT' ? undefined : actual.scope;
   return (
-    wanted.scope === actual.scope &&
+    wantedScope === actualScope &&
     wanted.components.every((part, index) => {
       const candidate = actual.components[index];
       if (!candidate) return false;
@@ -163,6 +166,8 @@ export function projectChanges(
       const classification = actClass(edge.act_name, sigla);
       const includesClass =
         !filters.act_classes?.length || filters.act_classes.includes(classification);
+      // Outgoing provision addresses belong to the related act.
+      const standaloneAdct = record.type === 'ADCT' && edge.direction === 'changed_by';
       if (provision && !edge.items.length && !filters.actions?.length)
         omittedUnplaced ||= includesClass;
       const items = edge.items
@@ -174,7 +179,7 @@ export function projectChanges(
               omittedUnplaced ||= includesClass;
               return [];
             }
-            if (!containsProvision(provision, address, item.dispositivo)) return [];
+            if (!containsProvision(provision, address, item.dispositivo, standaloneAdct)) return [];
           }
           return [
             {
@@ -219,13 +224,7 @@ export function projectChanges(
       groups.set(key, group);
     };
     if (!act.items.length) add(null, '', []);
-    const byAddress = new Map<string, Act['items']>();
-    for (const item of act.items) {
-      const others = byAddress.get(item.address);
-      if (others) others.push(item);
-      else byAddress.set(item.address, [item]);
-    }
-    for (const [address, items] of byAddress)
+    for (const [address, items] of Map.groupBy(act.items, (item) => item.address))
       add(address, items[0]?.senado_address ?? address, items);
   }
   const rows = [...groups.values()]

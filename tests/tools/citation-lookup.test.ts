@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { NormSummary } from '@/services/senado/types.js';
 
 const api = 'https://legis.senado.leg.br/dadosabertos/legislacao/';
 const identity = {
@@ -71,11 +72,11 @@ async function lookup(citations: string[]) {
   return lookupCitation.output.parse(result.structuredContent);
 }
 
-async function seed(rows: (typeof lgpd)[], floor = 2018) {
+async function seed(rows: NormSummary[], floor = 2018, lastYear = 2018) {
   const writer = mirrorModule.createLegislationMirror({
     path: join(directory, 'legislation.sqlite'),
     floor,
-    now: () => Date.parse('2018-12-31T12:00:00Z'),
+    now: () => Date.parse(`${lastYear}-12-31T12:00:00Z`),
     fetchYear: async (year) => rows.filter((row) => row.date_signed.startsWith(String(year))),
   });
   try {
@@ -289,5 +290,278 @@ it('keeps malformed selector scans local even with long whitespace', async () =>
   const long = `art. 5º${' '.repeat(30_000)}malformado da Constituição Federal`;
   const { results } = await lookup([long, `Lei nº 12/xyz ${'('.repeat(20_000)}texto)`]);
   expect(results.map(({ reason }) => reason)).toEqual(['index_unavailable', 'invalid_citation']);
+  expect(fetchMock).not.toHaveBeenCalled();
+});
+
+const adctName = 'Ato das Disposições Constitucionais Transitórias';
+const adctInputs = ['ADCT', adctName, 'ADCT, Art. 10'];
+const adct = {
+  id: '604119',
+  type: 'ADCT',
+  date_signed: '1988-10-05',
+  type_name: adctName,
+  name: adctName,
+  nicknames: ['Disposições Transitórias da Constituição Federal'],
+  stf_ruling: false,
+};
+
+it('resolves the existing source nickname from a completed index', async () => {
+  await seed([adct], 1988, 1988);
+  const fetchMock = network({});
+  const { results } = await lookup(adct.nicknames);
+  expect(results[0]).toMatchObject({ source: 'index', norm: { id: '604119' } });
+  expect(fetchMock).not.toHaveBeenCalled();
+});
+
+it('resolves ADCT names and retains provision context in a completed index', async () => {
+  await seed([adct], 1988, 1988);
+  const fetchMock = network({});
+  const { results } = await lookup(adctInputs);
+  expect(results.map(({ source, norm }) => [source, norm?.id])).toEqual([
+    ['index', '604119'],
+    ['index', '604119'],
+    ['index', '604119'],
+  ]);
+  expect(results[2]?.provision).toBe('Art. 10');
+  expect(fetchMock).not.toHaveBeenCalled();
+});
+
+it('resolves ADCT names by live ID without a completed index', async () => {
+  const fetchMock = network({
+    [`${api}604119.json`]: () =>
+      detail('604119', {
+        tipo: 'ADCT',
+        descricao: adct.name,
+        normaNome: adct.name,
+        norma: 'ADCT-1988-10-05',
+        dataassinatura: '05/10/1988',
+      }),
+  });
+  const { results } = await lookup(adctInputs);
+  expect(results.map(({ norm }) => norm?.id)).toEqual(['604119', '604119', '604119']);
+  expect(results[2]?.provision).toBe('Art. 10');
+  expect(fetchMock.mock.calls.map(([url]) => url.href)).toEqual([`${api}604119.json`]);
+});
+
+it('accepts ordinal first days and year-only wording in indexed citations', async () => {
+  await seed(
+    [
+      lgpd,
+      { ...lgpd, id: '530547', type: 'DEL', number: '5452', date_signed: '1943-05-01' },
+      { ...lgpd, id: '33382036', number: '14133', date_signed: '2021-04-01' },
+    ],
+    1943,
+    2021,
+  );
+  const fetchMock = network({});
+  const { results } = await lookup([
+    'Decreto-Lei nº 5.452, de 1º de maio de 1943',
+    'Lei nº 14.133, de 1° de abril de 2021',
+    'Lei nº 14.133, de 1o de abril de 2021',
+    'Lei nº 13.709, de 2018',
+    'Lei nº 13.709 de 2018',
+    'Lei nº 13.709/2018',
+    'Lei de 31 de fevereiro de 1830',
+    'Lei nº 13.709, de 14º de agosto de 2018',
+    'Lei sem número, de 2018',
+    'Lei nº 13.709, de 0999',
+  ]);
+  expect(results.map(({ norm, reason }) => norm?.id ?? reason)).toEqual([
+    '530547',
+    '33382036',
+    '33382036',
+    '27457334',
+    '27457334',
+    '27457334',
+    'invalid_date',
+    'invalid_date',
+    'invalid_date',
+    'invalid_year',
+  ]);
+  expect(fetchMock).not.toHaveBeenCalled();
+});
+
+const vetoRecord = (tipo: string, day: string, normaNome: string) => ({
+  tipo,
+  descricao: normaNome,
+  normaNome,
+  numero: '198',
+  norma: `${tipo}-198-2017-06-${day}`,
+  dataassinatura: `${day}/06/2017`,
+  anoassinatura: '2017',
+});
+
+it('selects the correct veto family, subtype and day using live Senado routes', async () => {
+  const total = vetoRecord('MSVT', '19', 'Mensagem de Veto Total nº 198 de 19/06/2017');
+  const partial = vetoRecord('MSVP', '20', 'Mensagem de Veto Parcial nº 198 de 20/06/2017');
+  const fetchMock = network({
+    [`${api}MSV/198/2017.json`]: () =>
+      Response.json({
+        DetalheDocumento: {
+          documentos: {
+            documento: [
+              { id: '37906855', identificacao: total },
+              { id: '37906856', identificacao: partial },
+            ],
+          },
+        },
+      }),
+    [`${api}MSVT/198/2017.json`]: () => detail('37906855', total),
+    [`${api}MSVP/198/2017.json`]: () => detail('37906856', partial),
+    [`${api}lista.json?tipo=MSV&numero=198`]: () =>
+      Response.json({
+        ListaDocumento: { documentos: { documento: { id: '37906855', ...total } } },
+      }),
+    [`${api}37906855.json`]: () => detail('37906855', total),
+  });
+  const { results } = await lookup([
+    'MSV 198/2017',
+    'Mensagem de Veto nº 198 de 19/06/2017',
+    'Mensagem de Veto Total nº 198 de 19/06/2017',
+    'Mensagem de Veto Parcial nº 198 de 19/06/2017',
+    'MSV 198',
+  ]);
+  expect(results[0]?.status).toBe('ambiguous');
+  expect(results[0]?.candidates?.map(({ id }) => id)).toEqual(['37906855', '37906856']);
+  expect(results.slice(1).map(({ norm, reason }) => norm?.id ?? reason)).toEqual([
+    '37906855',
+    '37906855',
+    'not_found',
+    '37906855',
+  ]);
+  expect(fetchMock.mock.calls.map(([url]) => url.href)).toEqual([
+    `${api}MSV/198/2017.json`,
+    `${api}MSVT/198/2017.json`,
+    `${api}MSVP/198/2017.json`,
+    `${api}lista.json?tipo=MSV&numero=198`,
+    `${api}37906855.json`,
+  ]);
+});
+
+it('round-trips official Senado titles and type codes through the index', async () => {
+  const titles = [
+    ['ADI', '6587', '33220800', 'Acórdão da Ação Direta de Inconstitucionalidade'],
+    ['ADO', '55', '43040855', 'Acórdão da Ação Direta de Inconstitucionalidade por Omissão'],
+    ['ADCon', '80', '43929654', 'Acórdão da Ação Declaratória de Constitucionalidade'],
+    ['ADPF', '1241', '44460132', 'Acórdão da Arguição de Descumprimento de Preceito Fundamental'],
+    ['RCD', '9', '559394', 'Resolução da Câmara dos Deputados'],
+    ['RCN', '2', '41071372', 'Resolução do Congresso Nacional'],
+    ['LDL', '13', '572946', 'Lei Delegada'],
+    ['EMR', '1', '540699', 'Emenda Constitucional de Revisão'],
+    ['MSVP', '198', '37906856', 'Mensagem de Veto Parcial'],
+    ['MSVT', '198', '37906855', 'Mensagem de Veto Total'],
+  ] as const;
+  const rows = titles.map(([type, number, id, title]) => ({
+    ...lgpd,
+    id,
+    type,
+    number,
+    name: `${title} nº ${number} de 14/08/2018`,
+    stf_ruling: type.startsWith('AD'),
+  }));
+  await seed(rows);
+  const fetchMock = network({});
+  const { results } = await lookup([
+    ...rows.map(({ name }) => name),
+    'EMR 1/2018',
+    'ECR 1/2018',
+    'MSV 198/2018',
+  ]);
+  expect(results.slice(0, 12).map(({ norm, source }) => [norm?.id, source])).toEqual([
+    ['33220800', 'index'],
+    ['43040855', 'index'],
+    ['43929654', 'index'],
+    ['44460132', 'index'],
+    ['559394', 'index'],
+    ['41071372', 'index'],
+    ['572946', 'index'],
+    ['540699', 'index'],
+    ['37906856', 'index'],
+    ['37906855', 'index'],
+    ['540699', 'index'],
+    ['540699', 'index'],
+  ]);
+  expect(results[12]).toMatchObject({ status: 'ambiguous', source: 'index' });
+  expect(results[12]?.candidates?.map(({ id }) => id).sort()).toEqual(['37906855', '37906856']);
+  expect(fetchMock).not.toHaveBeenCalled();
+});
+
+it('uses Senado’s shared ADC route while keeping judgment and declaratory act identities distinct', async () => {
+  const name = 'Acórdão da Ação Declaratória de Constitucionalidade nº 80 de 03/09/2026';
+  const ruling = {
+    ...identity,
+    tipo: 'ADCon',
+    numero: '80',
+    norma: 'ADCon-80-2026-09-03',
+    normaNome: name,
+    dataassinatura: '03/09/2026',
+    anoassinatura: '2026',
+  };
+  const act = {
+    ...ruling,
+    tipo: 'ADC-n',
+    norma: 'ADC-80-2026-09-03',
+    normaNome: 'Ato Declaratório nº 80 de 03/09/2026',
+  };
+  const fetchMock = network({
+    [`${api}ADC/80/2026.json`]: () =>
+      Response.json({
+        DetalheDocumento: {
+          documentos: {
+            documento: [
+              { id: '43929654', identificacao: ruling },
+              { id: '12345', identificacao: act },
+            ],
+          },
+        },
+      }),
+    [`${api}lista.json?tipo=ADC&numero=80`]: () =>
+      Response.json({
+        ListaDocumento: {
+          documentos: {
+            documento: [
+              { id: '43929654', ...ruling },
+              { id: '12345', ...act },
+            ],
+          },
+        },
+      }),
+    [`${api}43929654.json`]: () => detail('43929654', ruling),
+    [`${api}ADC/1/2018.json`]: () =>
+      detail('27435523', {
+        ...act,
+        numero: '1',
+        norma: 'ADC-1-2018-05-30',
+        normaNome: 'Ato Declaratório nº 1 de 30/05/2018',
+        dataassinatura: '30/05/2018',
+      }),
+  });
+  const { results } = await lookup([name, 'ADCon 80', 'ADC 1/2018']);
+  expect(results).toMatchObject([
+    { status: 'found', norm: { id: '43929654', type: 'ADCon', stf_ruling: true } },
+    { status: 'found', norm: { id: '43929654', type: 'ADCon', stf_ruling: true } },
+    { status: 'not_found', reason: 'not_found' },
+  ]);
+  expect(fetchMock.mock.calls.map(([url]) => url.href)).toEqual([
+    `${api}ADC/80/2026.json`,
+    `${api}lista.json?tipo=ADC&numero=80`,
+    `${api}43929654.json`,
+    `${api}ADC/1/2018.json`,
+  ]);
+});
+
+it('keeps ADC search filters on the distinct Ato Declaratório family', async () => {
+  await seed([
+    { ...lgpd, id: '27435523', type: 'ADC-n', number: '1', date_signed: '2018-05-30' },
+    { ...lgpd, id: '43929654', type: 'ADCon', number: '80', stf_ruling: true },
+  ]);
+  const fetchMock = network({});
+  const { searchNorms } = await import('@/mcp-server/tools/definitions/search-norms.tool.js');
+  const result = await runToolContract(searchNorms, { types: ['ADC'] });
+  expect(result.isError).not.toBe(true);
+  expect(result.structuredContent).toMatchObject({ rows: [{ id: '27435523', type: 'ADC-n' }] });
+  const [block] = result.content;
+  if (block?.type !== 'text') throw new Error('Expected JSON text content');
+  expect(JSON.parse(block.text)).toEqual(JSON.parse(JSON.stringify(result.structuredContent)));
   expect(fetchMock).not.toHaveBeenCalled();
 });

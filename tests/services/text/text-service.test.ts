@@ -192,3 +192,140 @@ it('serves the original after recognizable misses in the consolidated sources', 
     portal,
   ]);
 });
+
+const legacyMeta = '<meta http-equiv="Content-Type" content="text/html; charset=iso8859-1">';
+const utf8Meta = '<meta charset="utf-8">';
+const epigraph = '<p>LEI Nº 14.026, DE 15 DE JULHO DE 2020</p>';
+const legalText = `${epigraph}<p>Art. 1º “Disposição.”</p>`;
+const legacyBytes = (html: string) =>
+  Uint8Array.from(html, (char) => {
+    if (char === '“') return 0x93;
+    if (char === '”') return 0x94;
+    return char.charCodeAt(0);
+  });
+
+it.each([
+  ['the observed Planalto legacy alias', legacyBytes(legacyMeta + legalText), 'text/html'],
+  [
+    'a BOM over stale transport and meta',
+    `\uFEFF${legacyMeta}${legalText}`,
+    'text/html; charset=latin1',
+  ],
+  ['recognized transport over stale meta', legacyMeta + legalText, 'text/html; charset=UTF-8'],
+  ['meta over unmapped transport', utf8Meta + legalText, 'text/html; charset=unknown'],
+  [
+    'meta over a malformed HTTP label',
+    utf8Meta + legalText,
+    'text/html; charset="windows-1252,bad"',
+  ],
+  ['default Windows-1252', legacyBytes(legalText), 'text/html'],
+])('decodes Planalto HTML using %s', async (_description, body, contentType) => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => new Response(body, { headers: { 'Content-Type': contentType } })),
+  );
+  const result = await readText(
+    { ...record, number: '14026', date_signed: '2020-07-15', publications: [] },
+    { articles: ['Art. 1º'] },
+    signal,
+  );
+  expect(result).toMatchObject({
+    source: 'planalto',
+    served_version: 'consolidated',
+    selections: [{ status: 'found', markdown: 'Art. 1º “Disposição.”' }],
+  });
+});
+
+it('rejects a decoded Planalto error page that echoes the correct epigraph', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => new Response(`${utf8Meta}${epigraph}<p>Conteúdo indisponível.</p>`)),
+  );
+  const notes: string[] = [];
+  const result = await readPlanalto(
+    { ...record, number: '14026', date_signed: '2020-07-15' },
+    false,
+    notes,
+    signal,
+  );
+  expect(result).toBeUndefined();
+  expect(notes[0]).toContain('has no recognizable legal article structure');
+});
+
+it('keeps the grouped article and its subordinate provisions out of Article 1', async () => {
+  const publication = office.replace(
+    '<p>Art. 27. Outra matéria.</p>',
+    '<p>Art. 1º Geral.</p><p>Art. 1.052. Limitada.</p><p>§ 1º. Unipessoal.</p><p>Art. 1.053-A. Outra.</p>',
+  );
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => new Response(publication)),
+  );
+  const result = await readText(
+    record,
+    { version: 'as_published', articles: ['Art. 1º', 'Art. 1.052', 'Art. 1052', 'Art. 1.053-A'] },
+    signal,
+  );
+  expect(result).toMatchObject({
+    kind: 'selected',
+    selections: [
+      { status: 'found', address: 'Art. 1º', markdown: 'Art. 1º Geral.' },
+      {
+        status: 'found',
+        address: 'Art. 1052',
+        markdown: 'Art. 1.052. Limitada.\n\n§ 1º. Unipessoal.',
+      },
+      {
+        status: 'found',
+        address: 'Art. 1052',
+        markdown: 'Art. 1.052. Limitada.\n\n§ 1º. Unipessoal.',
+      },
+      { status: 'found', address: 'Art. 1053-A', markdown: 'Art. 1.053-A. Outra.' },
+    ],
+  });
+});
+
+it('keeps nested quoted amendment paragraphs with the containing article and escapes by context', () => {
+  const html = `<p>Art. 2º Altera "A &amp; B" e cita &amp;copy; e &lt;img&gt;.</p>
+  <blockquote><div><p>Art. 55-A. "Primeira."</p>
+  <blockquote><p>§ 1º. "Interna."</p><p>§ 2º. Segunda.</p></blockquote>
+  <p>Art. 55-B. "Última."</p></div></blockquote>
+  <p>§ 1º. Disposição própria.</p>
+  <table><tr><td><a href="/ref?a=1&amp;b=2">A &amp; B</a></td></tr></table>`;
+  const result = parseText(load(html), portal, false);
+  expect(result.blocks.map(({ provision }) => provision?.key)).toEqual([
+    '/article:2',
+    undefined,
+    '/article:2/paragraph:1',
+    undefined,
+  ]);
+  expect(result.blocks[0]?.markdown).toBe(
+    'Art. 2º Altera "A & B" e cita &amp;copy; e &lt;img&gt;.',
+  );
+  expect(result.blocks[1]?.markdown).toBe(
+    '> Art. 55-A. "Primeira."\n>\n> > § 1º. "Interna."\n> >\n> > § 2º. Segunda.\n>\n> Art. 55-B. "Última."',
+  );
+  expect(result.blocks[3]?.markdown).toContain(
+    '<a href="https://legis.senado.leg.br/ref?a=1&amp;b=2">A &amp; B</a>',
+  );
+});
+
+it('recognizes a document article inside Planalto indentation without exposing quoted provisions', () => {
+  const html = `<p>Art. 2º Altera a ementa.</p>
+  <blockquote>
+    <blockquote><p>“Nova ementa.”</p></blockquote>
+    <p><a name="art3"></a>Art. 3º Altera a Lei.</p>
+    <blockquote><p><a href="/lei.htm#art1">Art. 1º</a> Texto da outra lei.</p><p>§ 1º. Matéria.</p></blockquote>
+  </blockquote>
+  <p><a name="art4"></a>Art. 4º Fim.</p>`;
+  const result = parseText(load(html), portal, false);
+  expect(result.blocks.map(({ provision }) => provision?.key)).toEqual([
+    '/article:2',
+    undefined,
+    '/article:3',
+    undefined,
+    '/article:4',
+  ]);
+  expect(result.blocks[1]?.markdown).toBe('> “Nova ementa.”');
+  expect(result.blocks[3]?.markdown).toContain('> § 1º. Matéria.');
+});

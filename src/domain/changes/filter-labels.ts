@@ -19,7 +19,12 @@ export function resolveChangeLabels(
       resolved.push(label);
       continue;
     }
-    const candidates = folded.get(fold(label)) ?? [];
+    const trimmed = label.trim();
+    if (exact.has(trimmed)) {
+      resolved.push(trimmed);
+      continue;
+    }
+    const candidates = folded.get(fold(trimmed)) ?? [];
     const [match] = candidates;
     if (candidates.length !== 1 || match === undefined)
       return { valid: false as const, label, candidates };

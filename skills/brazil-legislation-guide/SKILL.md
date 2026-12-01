@@ -4,7 +4,7 @@ description: Use with brlaw_* when identifying an ambiguous Brazilian legal cita
 license: Apache-2.0
 metadata:
   author: "cyanheads"
-  version: "1.0"
+  version: "1.1"
 ---
 
 ## Scope
@@ -24,5 +24,5 @@ Senado indexes a subset of STF constitutional-review rulings. For broader case-l
 
 ## Workflows
 
-- To find what changed a provision, scope incoming `brlaw_get_changes` to the affected norm and provision. Review the norm alone for whole-norm relations and unplaced items omitted from the scoped result. Preserve `ADCT` in a constitutional address to distinguish it from the same article number in the main body.
+- To find what changed a provision, scope incoming `brlaw_get_changes` to the affected norm and provision. Review the norm alone for whole-norm relations and unplaced items omitted from the scoped result. Senado catalogs the transitional provisions under their own record. Use `ADCT, Art. 10` for the transitional article and `579494, Art. 10` for the main Constitution. For the text of the transitional article, pass norm `604119` and article `ADCT, Art. 10`.
 - To find what an act changed, start with outgoing history for the amending act as a whole. In the by-article view, read each address under its affected norm. The address belongs to that norm. Before calling a relation a wording change, inspect the recorded item action and its wording-change flag.

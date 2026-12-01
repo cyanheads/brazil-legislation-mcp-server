@@ -77,3 +77,89 @@ it('uses explicit Senado caput placement without attributing the paragraph sibli
     },
   ]);
 });
+
+it('keeps explicitly scoped addresses distinct on the main Constitution', () => {
+  const scoped: NormRecord = {
+    ...record,
+    type: 'CON-v',
+    relations: [
+      {
+        act_id: '2',
+        act_name: 'Lei de teste',
+        direction: 'changed_by',
+        kind: 'Alteração',
+        items: [
+          { dispositivo: 'Art. 10, II, alínea b', action: 'Alteração' },
+          { dispositivo: 'ADCT, Art. 10, II, alínea b', action: 'Alteração' },
+        ],
+      },
+    ],
+  };
+  const graph = projectChanges(
+    scoped,
+    { direction: 'both', view: 'by_act' },
+    new Map(),
+    parseProvision('ADCT, Art. 10'),
+  );
+  expect(graph.rows).toMatchObject([{ items: [{ address: 'ADCT, Art. 10, II, alínea b' }] }]);
+});
+
+it('matches both ADCT address forms on a standalone ADCT without crossing norm boundaries', () => {
+  const item = {
+    dispositivo: 'Art. 10, II, alínea b',
+    source_address:
+      'Art. 10, caput, Inciso 2, Alínea b [Ato das Disposições Constitucionais Transitórias]',
+    action: 'Dispositivo Correlato',
+  };
+  const standalone: NormRecord = {
+    ...record,
+    type: 'ADCT',
+    relations: [
+      {
+        act_id: '2',
+        act_name: 'Lei de teste',
+        direction: 'changed_by',
+        kind: 'Correlação',
+        items: [item],
+      },
+      {
+        act_id: '3',
+        act_name: 'Constituição',
+        direction: 'changes',
+        kind: 'Correlação',
+        items: [item],
+      },
+    ],
+  };
+  const graph = projectChanges(
+    standalone,
+    { direction: 'both', view: 'by_act' },
+    new Map(),
+    parseProvision('ADCT, Art. 10'),
+  );
+  expect(graph.rows).toMatchObject([
+    {
+      act_id: '2',
+      items: [{ address: 'Art. 10, II, alínea b', senado_address: item.source_address }],
+    },
+  ]);
+  const plain = projectChanges(
+    standalone,
+    { direction: 'changed_by', view: 'by_act' },
+    new Map(),
+    parseProvision('Art. 10'),
+  );
+  expect(plain.rows).toEqual(graph.rows);
+});
+
+it.each([
+  ['RCD', 'Resolução da Câmara dos Deputados', 'resolution'],
+  ['RCN', 'Resolução do Congresso Nacional', 'resolution'],
+  ['EMR', 'Emenda Constitucional de Revisão', 'constitutional_amendment'],
+])(
+  'classifies Senado %s consistently with and without an indexed type',
+  (type, title, expected) => {
+    expect(actClass(title)).toBe(expected);
+    expect(actClass(title, type)).toBe(expected);
+  },
+);

@@ -3,7 +3,7 @@ import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { projectChanges } from '../../../domain/changes/change-graph.js';
 import { resolveChangeLabels } from '../../../domain/changes/filter-labels.js';
-import { resolve } from '../../../domain/citations/resolve.js';
+import { parseRequest, resolveRequest } from '../../../domain/citations/resolve.js';
 import { mirror } from '../../../services/mirror/mirror.js';
 import { getReferenceSnapshot } from '../../../services/mirror/reference.js';
 import {
@@ -250,9 +250,12 @@ export const getChanges = tool('brlaw_get_changes', {
   }),
   async handler(input, ctx) {
     dateRange(input.date_from, input.date_to);
-    const { provisionAddress: provision, ...hit } = await resolve(input.norm, ctx.signal);
+    ctx.signal.throwIfAborted();
+    const request = parseRequest(input.norm, true);
+    const { provisionAddress: provision } = request;
     if (provision && input.direction !== 'changed_by')
       throw ctx.fail('invalid_change_direction', 'A provision can only scope changed_by history.');
+    const { provisionAddress: _, ...hit } = await resolveRequest(request, ctx.signal);
     if (!hit.found) return hit;
     const { norm: _norm, limit, offset, page_token, ...filters } = input;
     const record = hit.record;
@@ -297,6 +300,22 @@ export const getChanges = tool('brlaw_get_changes', {
         !filters.act_classes.includes('unclassified'),
     );
     const rows = all.slice(offset, offset + Math.min(limit, 200));
+    const notices = [];
+    if (omittedUnplaced)
+      notices.push(
+        'This scoped history excludes whole-norm relations or unplaced provision items. Request the norm alone to review all recorded changes.',
+      );
+    if (
+      all.length === 0 &&
+      (filters.actions?.length ||
+        filters.relation_kinds?.length ||
+        filters.act_classes?.length ||
+        filters.date_from ||
+        filters.date_to)
+    )
+      notices.push(
+        'No changes matched the active filters. Broaden or remove the filters and retry.',
+      );
     return {
       found: true,
       norm_id: record.id,
@@ -317,11 +336,7 @@ export const getChanges = tool('brlaw_get_changes', {
         ],
         all.length,
         rows.length,
-        omittedUnplaced
-          ? [
-              'This scoped history excludes whole-norm relations or unplaced provision items. Request the norm alone to review all recorded changes.',
-            ]
-          : [],
+        notices,
       ),
     };
   },

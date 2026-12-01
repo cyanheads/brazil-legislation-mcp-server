@@ -132,6 +132,23 @@ it('preserves whole-norm edges, unparsed source addresses and outgoing ownership
   expect(await call({ norm: id, actions: ['Acréscimo'] })).toMatchObject({ total: 0, rows: [] });
 });
 
+it('keeps omitted and empty history filters equivalent', async () => {
+  network();
+  const input = { norm: id, direction: 'both', limit: 1 } as const;
+  const omitted = await call(input);
+  const filters = { actions: [], relation_kinds: [], act_classes: [] };
+  const empty = await call({ ...input, ...filters });
+  expect(empty).toMatchObject({ total: omitted.total, rows: omitted.rows, filters });
+  expect(empty.next_offset).toBe(1);
+  expect(empty.page_token).toEqual(expect.any(String));
+  expect(
+    await call({ ...input, ...filters, offset: 1, page_token: empty.page_token }),
+  ).toMatchObject({
+    total: 3,
+    next_offset: 2,
+  });
+});
+
 async function failure(
   input: z.input<typeof tool.input>,
   code: number,
@@ -289,7 +306,8 @@ it('keeps numbered incisos and items distinct in scope and grouping', async () =
 });
 
 it('rejects scoped outgoing directions and invalid page inputs', async () => {
-  network();
+  const fetch = vi.fn(() => new Response(null, { status: 400 }));
+  vi.stubGlobal('fetch', fetch);
   for (const direction of ['changes', 'both'] as const) {
     await failure(
       { norm: `${id}, art. 55`, direction },
@@ -298,7 +316,48 @@ it('rejects scoped outgoing directions and invalid page inputs', async () => {
       'changed_by',
     );
   }
+  expect(fetch).not.toHaveBeenCalled();
   await failure({ norm: id, limit: 0 }, JsonRpcErrorCode.InvalidParams, undefined, 'limit');
+});
+
+it('accepts padded labels while retaining exact precedence and typed errors for blanks', async () => {
+  network();
+  expect(
+    await call({
+      norm: id,
+      actions: [' Revogação Vetada '],
+      relation_kinds: [' declaracao de alteracao provisoria '],
+    }),
+  ).toMatchObject({
+    total: 1,
+    rows: [{ kind: alteration, items: [{ action: 'Revogação Vetada' }] }],
+  });
+  await failure(
+    { norm: id, actions: [' '] },
+    JsonRpcErrorCode.InvalidParams,
+    'invalid_change_action',
+    'brlaw_list_reference',
+  );
+});
+
+it('explains no-match filters alongside scoped and cap notices', async () => {
+  network();
+  expect(
+    await call({
+      norm: `${id}, Art. 99`,
+      relation_kinds: [alteration],
+      limit: 201,
+    }),
+  ).toMatchObject({
+    total: 0,
+    rows: [],
+    limit: 200,
+    notices: expect.arrayContaining([
+      expect.stringMatching(/whole-norm.*unplaced/i),
+      expect.stringMatching(/broaden or remove/i),
+      expect.stringMatching(/maximum page size/i),
+    ]),
+  });
 });
 
 it('binds continuation to scope even when a narrower provision selects the same rows', async () => {
@@ -336,6 +395,7 @@ it('binds continuation to scope even when a narrower provision selects the same 
     total: 201,
     rows: [],
     truncated: false,
+    notices: [expect.stringMatching(/maximum page size/i)],
   });
   await failure(
     { ...next, norm: `${id}, Art. 26, § 1` },

@@ -37,6 +37,20 @@ function verify<T>(rows: T[], matches: (row: T) => boolean): T[] {
   return rows;
 }
 
+function numberedTypeRoute(type: string, route = type) {
+  const family = new Set(expandTypeFamily(type));
+  const sigla = route === 'ADCon' ? 'ADC' : route;
+  // Senado uses ADC on the wire for both Ato Declaratório and the ADCon judgment family.
+  const routed = sigla === 'ADC' ? new Set([...expandTypeFamily('ADC'), 'ADCon']) : family;
+  const matchesType = (row: NormSummary) => row.type !== undefined && family.has(row.type);
+  return {
+    sigla,
+    matchesRoute: (row: NormSummary) => row.type !== undefined && routed.has(row.type),
+    select: <T extends NormSummary>(rows: T[]) =>
+      sigla === 'ADC' ? rows.filter(matchesType) : rows,
+  };
+}
+
 /** Browse a signature year. A refresh bypasses local freshness and requests origin revalidation. */
 export async function listYear(
   year: number,
@@ -71,18 +85,14 @@ export async function listByNumber(
 ): Promise<NormSummary[]> {
   const tipo = validate(typeSchema, type, 'norm type');
   const numero = normalizeNumber(validate(numberSchema, number, 'norm number'));
-  const family = new Set(expandTypeFamily(tipo));
+  const route = numberedTypeRoute(tipo);
   const result = await readList(
-    listUrl({ tipo, numero }),
+    listUrl({ tipo: route.sigla, numero }),
     signal,
-    (json) =>
-      verify(
-        decodeList(json),
-        (row) => row.type !== undefined && family.has(row.type) && row.number === numero,
-      ),
+    (json) => verify(decodeList(json), (row) => route.matchesRoute(row) && row.number === numero),
     options,
   );
-  return result.value;
+  return route.select(result.value);
 }
 
 async function readExact(
@@ -118,15 +128,22 @@ export async function detail(
   }
   const type = validate(typeSchema, selector.type, 'norm type');
   const route = typedRouteSigla(type);
-  const family = new Set(expandTypeFamily(type));
-  const matchesType = (row: NormSummary) => row.type !== undefined && family.has(row.type);
   if (selector.kind === 'number') {
     const number = normalizeNumber(validate(numberSchema, selector.number, 'norm number'));
     const year = String(validate(yearSchema, selector.year, 'signature year'));
+    const numbered = numberedTypeRoute(type, route);
     const expected = (row: NormRecord) =>
-      matchesType(row) && row.number === number && row.date_signed.slice(0, 4) === year;
-    return readExact(new URL(`${route}/${number}/${year}.json`, api), signal, expected, options);
+      numbered.matchesRoute(row) && row.number === number && row.date_signed.slice(0, 4) === year;
+    const records = await readExact(
+      new URL(`${numbered.sigla}/${number}/${year}.json`, api),
+      signal,
+      expected,
+      options,
+    );
+    return numbered.select(records);
   }
+  const family = new Set(expandTypeFamily(type));
+  const matchesType = (row: NormSummary) => row.type !== undefined && family.has(row.type);
   const date = validate(z.iso.date(), selector.date, 'signature date');
   const compactDate = date.replaceAll('-', '');
   if (selector.sequence !== undefined) {

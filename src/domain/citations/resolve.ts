@@ -36,15 +36,35 @@ const types = new Map(
     'emenda constitucional': 'EMC',
     ec: 'EMC',
     emc: 'EMC',
+    'emenda constitucional de revisao': 'EMR',
+    emr: 'EMR',
+    ecr: 'EMR',
+    'lei delegada': 'LDL',
+    ldl: 'LDL',
+    'mensagem de veto': 'MSV',
+    msv: 'MSV',
+    'mensagem de veto parcial': 'MSVP',
+    msvp: 'MSVP',
+    'mensagem de veto total': 'MSVT',
+    msvt: 'MSVT',
+    'acordao da acao direta de inconstitucionalidade': 'ADI',
     adi: 'ADI',
+    'acordao da acao declaratoria de constitucionalidade': 'ADCon',
     adc: 'ADCon',
     adcon: 'ADCon',
+    'acordao da acao direta de inconstitucionalidade por omissao': 'ADO',
     ado: 'ADO',
+    'acordao da arguicao de descumprimento de preceito fundamental': 'ADPF',
     adpf: 'ADPF',
+    'resolucao da camara dos deputados': 'RCD',
+    rcd: 'RCD',
+    'resolucao do congresso nacional': 'RCN',
+    rcn: 'RCN',
     'resolucao do senado federal': 'RSF',
     rsf: 'RSF',
   }),
 );
+const typePrefixes = [...types].sort(([a], [b]) => b.length - a.length);
 
 /** Senado type code for a citation type label or abbreviation (`MP`, `lei complementar`), any case. */
 export function citationType(label: string): string | undefined {
@@ -58,6 +78,8 @@ const aliases = new Map(
     'constituicao federal': '579494',
     'constituicao de 1988': '579494',
     'cf/88': '579494',
+    adct: '604119',
+    'ato das disposicoes constitucionais transitorias': '604119',
   }),
 );
 const monthNames = [
@@ -74,6 +96,10 @@ const monthNames = [
   'novembro',
   'dezembro',
 ];
+const writtenDatePattern = new RegExp(
+  `^(1[º°o]|\\d{1,2}) de (${monthNames.join('|')}) de (\\d{4})$`,
+  'u',
+);
 
 function calendarDate(day: string, month: number, year: string) {
   const iso = [year, String(month).padStart(2, '0'), day.padStart(2, '0')].join('-');
@@ -83,9 +109,9 @@ function calendarDate(day: string, month: number, year: string) {
     : undefined;
 }
 function writtenDate(value: string) {
-  const full = /^(\d{1,2}) de ([a-z]+) de (\d{4})$/u.exec(value);
+  const full = writtenDatePattern.exec(value);
   if (full?.[1] && full[2] && full[3])
-    return calendarDate(full[1], monthNames.indexOf(full[2]) + 1, full[3]);
+    return calendarDate(full[1].replace(/[º°o]$/u, ''), monthNames.indexOf(full[2]) + 1, full[3]);
   const numeric = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/u.exec(value);
   if (numeric?.[1] && numeric[2] && numeric[3])
     return calendarDate(numeric[1], Number(numeric[2]), numeric[3]);
@@ -140,9 +166,7 @@ function parseSelector(selector: string, allowId: boolean): Parsed {
     };
   }
   if (aliases.has(value)) return { kind: 'nickname', nickname: selector };
-  const prefix = [...types.entries()]
-    .sort(([a], [b]) => b.length - a.length)
-    .find(([t]) => value.startsWith(`${t} `));
+  const prefix = typePrefixes.find(([t]) => value.startsWith(`${t} `));
   if (!prefix) return { kind: 'nickname', nickname: selector };
   const [label, type] = prefix;
   const tail = value
@@ -188,7 +212,8 @@ function parseSelector(selector: string, allowId: boolean): Parsed {
     ...(reissue?.[1] && { reissue: normalizeNumber(reissue[1]) }),
   };
   if (!suffix) return identity;
-  const year = /^ ?\/ ?(\d{2}|\d{4})$/u.exec(suffix)?.[1];
+  const year =
+    /^ ?\/ ?(\d{2}|\d{4})$/u.exec(suffix)?.[1] ?? /^(?: ?, de | de )(\d{4})$/u.exec(suffix)?.[1];
   if (year) {
     if (year.length === 4 && beforeSenado(year)) return invalidYear;
     return {
@@ -294,6 +319,7 @@ async function resolveParsed(
     }
     case 'citation': {
       const { reissue } = parsed;
+      const family = new Set(expandTypeFamily(parsed.type));
       let records: NormRecord[] = [];
       if (parsed.number && parsed.years?.length) {
         for (const year of parsed.years)
@@ -311,7 +337,8 @@ async function resolveParsed(
           signal,
           (r) =>
             r.number === parsed.number &&
-            (r.type === parsed.type || r.type?.startsWith(`${parsed.type}-`) === true) &&
+            r.type !== undefined &&
+            family.has(r.type) &&
             (!reissue || matchesReissue(r, reissue)),
           options,
         );
@@ -333,7 +360,8 @@ async function resolveParsed(
             (!parsed.date || r.date_signed === parsed.date) &&
             (!parsed.number || r.number === parsed.number) &&
             (!reissue || matchesReissue(r, reissue)) &&
-            (r.type === parsed.type || r.type?.startsWith(`${parsed.type}-`) === true),
+            r.type !== undefined &&
+            family.has(r.type),
         ),
       );
     }
@@ -373,8 +401,8 @@ function parseNorm(selector: string, allowId: boolean) {
   return parseSelector(selector, allowId);
 }
 
-/** A provision belongs to the citation only when its whole address parses. */
-function parseRequest(selector: string, allowId: boolean) {
+/** Parse a citation without I/O. A provision is retained only when its whole address parses. */
+export function parseRequest(selector: string, allowId: boolean) {
   selector = selector.trim();
   const provisionStart =
     /(?:(?:adct|cf|texto principal)\s*[,;:]\s*)?(?:art(?:igo|icle)?\.?\s*\d|anexo\s+\w)/iuy;
@@ -418,14 +446,22 @@ function parseRequest(selector: string, allowId: boolean) {
  * Resolve one selector and keep its provision separate from the norm identity.
  * `doctrine` pages the LexML doctrine table returned for an outside-base URN.
  */
-export async function resolve(selector: string, signal: AbortSignal, doctrine?: DoctrinePage) {
-  const { parsed, provisionAddress } = parseRequest(selector, true);
+export async function resolveRequest(
+  { parsed, provisionAddress }: ReturnType<typeof parseRequest>,
+  signal: AbortSignal,
+  doctrine?: DoctrinePage,
+) {
   const result = await resolveParsed(parsed, signal, doctrine);
   return {
     ...result,
     parsed,
     ...(provisionAddress && { provision: provisionAddress.address, provisionAddress }),
   };
+}
+
+/** Parse and resolve a citation that requires no validation between parsing and lookup. */
+export function resolve(selector: string, signal: AbortSignal, doctrine?: DoctrinePage) {
+  return resolveRequest(parseRequest(selector, true), signal, doctrine);
 }
 
 /** Read index summaries for lookup without relaxing live confirmation in the detail tools. */

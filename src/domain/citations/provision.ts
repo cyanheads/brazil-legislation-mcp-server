@@ -101,7 +101,13 @@ export function formatProvision(
   };
 }
 
-const article = /^(?:art(?:igo|icle)?\.?\s*)?(\d+)(?:\s*[º°o])?(?:\s*[-‑–]\s*([a-z]+)\b)?/i;
+/** An article number can use Brazilian thousands separators. Never match a partial group. */
+export const articleNumberPattern = String.raw`(?:\d{1,3}(?:\.\d{3})+|\d+)(?!\d|\.\d)`;
+
+const article = new RegExp(
+  String.raw`^(?:art(?:igo|icle)?\.?\s*)?(${articleNumberPattern})(?:\s*[º°o])?(?:\s*[-‑–]\s*([a-z]+)\b)?`,
+  'i',
+);
 const annex = /^(?:anexo|annex(?:e)?|schedule)\b(?:\s+([0-9]+|[IVXLCDM]+|[A-Z])\b)?/i;
 const tails: [ProvisionKind, RegExp][] = [
   ['paragraph', /^par[aá]grafo\s+[uú]nico\b/i],
@@ -135,7 +141,7 @@ export function parseProvision(input: string): ProvisionAddress | undefined {
     ? [
         {
           kind: 'article',
-          value: `${start[1]?.replace(/^0+(?=\d)/, '')}${start[2] ? `-${start[2].toUpperCase()}` : ''}`,
+          value: `${start[1]?.replaceAll('.', '').replace(/^0+(?=\d)/, '')}${start[2] ? `-${start[2].toUpperCase()}` : ''}`,
         },
       ]
     : [{ kind: 'annex', value: start[1]?.toUpperCase() ?? '' }];

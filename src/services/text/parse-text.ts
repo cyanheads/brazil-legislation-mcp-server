@@ -2,6 +2,7 @@
 
 import { type CheerioAPI, load } from 'cheerio';
 import {
+  articleNumberPattern,
   formatProvision,
   type ProvisionAddress,
   type ProvisionComponent,
@@ -43,6 +44,11 @@ const headings: [number, RegExp][] = [
   [4, /^(?:se[cç][aã]o|section)\s+(?:[IVXLCDM]+|\d+|[uú]nica|unique)\b/i],
   [5, /^(?:subse[cç][aã]o|subsection|sous-section)\s+(?:[IVXLCDM]+|\d+|[uú]nica|unique)\b/i],
 ];
+const articleLabel = new RegExp(
+  String.raw`^(art(?:igo|icle)?\.?\s*${articleNumberPattern}(?:\s*[º°])?(?:[-‑–][A-Z]+\b)?)(?=\s|[.:-]|$)`,
+  'i',
+);
+const quoteBlock = /^(?:p|div|li|h[1-6])$/;
 
 function compact(value: string): string {
   return value
@@ -52,11 +58,7 @@ function compact(value: string): string {
 }
 
 function escapeText(value: string): string {
-  return value
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+  return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
 function safeHref(href: string | undefined, source: string): string | undefined {
@@ -78,10 +80,16 @@ function render(
   source: string,
   historical: boolean,
   inTable = false,
+  inQuote = false,
 ): string {
   if (node.type === 'text') {
-    const value = escapeText(node.data.replace(/[\t\n\r\u00a0 ]+/g, ' '));
-    return inTable ? value : value.replace(/[\\`*_[\]~]/g, '\\$&');
+    const value = node.data.replace(/[\t\n\r\u00a0 ]+/g, ' ');
+    if (inTable) return escapeText(value);
+    return value
+      .replace(/&(?=(?:#[xX]?[\da-fA-F]+|[A-Za-z][A-Za-z\d]*);)/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/[\\`*_[\]~]/g, '\\$&');
   }
   if (node.type !== 'tag') return '';
   const element = $(node);
@@ -89,19 +97,25 @@ function render(
   const struck = element.is(strike);
   if (struck && !historical) return '';
   const html = inTable || node.name === 'table';
-  const inner = node.children.map((child) => render($, child, source, historical, html)).join('');
+  const quote = !html && node.name === 'blockquote';
+  const inner = node.children
+    .map((child) => render($, child, source, historical, html, inQuote || quote))
+    .join('');
   if (node.name === 'br') return html ? '<br>' : '  \n';
   if (struck) return `<del>${inner}</del>`;
   if (node.name === 'a') {
     const href = safeHref(element.attr('href'), source);
     if (!href) return inner;
     return html
-      ? `<a href="${escapeText(href)}">${inner}</a>`
+      ? `<a href="${escapeText(href).replace(/"/g, '&quot;')}">${inner}</a>`
       : `[${inner}](<${href.replace(/</g, '%3C').replace(/>/g, '%3E').replace(/&/g, '&amp;')}>)`;
   }
   if (/^(?:b|strong|i|em|u|sup|sub)$/.test(node.name))
     return `<${node.name}>${inner}</${node.name}>`;
-  if (html && /^(?:table|thead|tbody|tfoot|tr|td|th|caption|p|ul|ol|li)$/.test(node.name)) {
+  if (
+    html &&
+    /^(?:table|thead|tbody|tfoot|tr|td|th|caption|p|ul|ol|li|blockquote)$/.test(node.name)
+  ) {
     const spans = ['colspan', 'rowspan']
       .flatMap((key) => {
         const value = element.attr(key);
@@ -110,14 +124,17 @@ function render(
       .join('');
     return `<${node.name}${spans}>${inner}</${node.name}>`;
   }
+  if (quote) {
+    const text = inner.trim().replace(/\n(?:[ \t]*\n)+/g, '\n\n');
+    return text ? `\n\n${text.replace(/^(.+)$/gm, '> $1').replace(/^$/gm, '>')}\n\n` : '';
+  }
+  if (inQuote && !html && quoteBlock.test(node.name)) return `\n\n${inner.trim()}\n\n`;
   return inner;
 }
 
 function label(value: string): string | undefined {
   if (/^Article\s+(?:premier|1er)\b/i.test(value)) return 'Art. 1º';
-  const article = /^(art(?:igo|icle)?\.?\s*\d+(?:\s*[º°])?(?:[-‑–][A-Z]+\b)?)(?=\s|[.:-]|$)/i.exec(
-    value,
-  );
+  const article = articleLabel.exec(value);
   if (article) return article[1];
   if (/^(?:par[aá]grafo [uú]nico|sole paragraph|paragraphe unique)\b/i.test(value))
     return 'Parágrafo único';
@@ -157,6 +174,18 @@ export function parseSenadoText(html: string, url: string): ParsedText | undefin
 /** Remove ignored nodes from the parsed document, retaining struck text when historical is set. */
 export function parseText($: CheerioAPI, url: string, historical: boolean): ParsedText {
   $('body').find(ignored).remove();
+  /** Planalto sometimes uses blockquotes as indentation around real, locally anchored articles. */
+  const indentation = new Set<Element>();
+  $('body blockquote a[name]').each((_, node) => {
+    const anchor = $(node);
+    const name = anchor.attr('name')?.toLowerCase();
+    const paragraph = anchor.closest('p');
+    const printed = articleLabel.exec(compact(paragraph.text()))?.[1];
+    const number = printed && parseProvision(printed)?.components[0]?.value;
+    if (number && name === `art${number.toLowerCase()}`) {
+      for (const wrapper of paragraph.parents('blockquote').toArray()) indentation.add(wrapper);
+    }
+  });
   const blocks: TextBlock[] = [];
   const notices: string[] = [];
   let scope: string | undefined;
@@ -232,8 +261,12 @@ export function parseText($: CheerioAPI, url: string, historical: boolean): Pars
     }
     if (node.type !== 'tag') return;
     const element = $(node);
-    if (!element.is(block) && element.find(block).length) {
+    if (indentation.has(node) || (!element.is(block) && element.find(block).length)) {
       node.children.forEach(visit);
+      return;
+    }
+    if (node.name === 'blockquote') {
+      add(render($, node, url, historical), '', '', false, '');
       return;
     }
     const current = element.clone();

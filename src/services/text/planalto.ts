@@ -1,7 +1,9 @@
 /** src/services/text/planalto.ts — Verify Planalto candidates against official epigraphs. */
 
+import { Buffer } from 'node:buffer';
+import { MIMEType } from 'node:util';
 import { McpError } from '@cyanheads/mcp-ts-core/errors';
-import { load } from 'cheerio';
+import { loadBuffer } from 'cheerio';
 import { request } from '../senado/request.js';
 import type { NormRecord } from '../senado/types.js';
 import { parseText } from './parse-text.js';
@@ -76,21 +78,23 @@ function validatesIdentity(record: NormRecord, epigraphs: string[]): boolean {
     return (
       type === 'CON' &&
       record.date_signed === '1988-10-05' &&
-      epigraphs
-        .slice(0, 20)
-        .some((value) =>
-          /^constituicao da republica federativa do brasil de 1988\b/.test(fold(value)),
-        )
+      epigraphs.some((value) =>
+        /^constituicao da republica federativa do brasil de 1988\b/.test(fold(value)),
+      )
     );
   }
   const monthName = months[Number(month) - 1];
   if (!monthName) return false;
   const pattern = new RegExp(
-    `^${names}\\s+(?:n[º°o.]*\\s*)?([\\d.]+)\\s*,?\\s+de\\s+(\\d{1,2})[º°]?\\s+de\\s+${monthName}\\s+de\\s+${year}\\b`,
+    `^${names}\\s+(?:n[º°o.]*\\s*)?([\\d.]+)\\s*,?\\s+de\\s+(1o|\\d{1,2}[º°]?)\\s+de\\s+${monthName}\\s+de\\s+${year}\\b`,
   );
-  return epigraphs.slice(0, 20).some((value) => {
+  return epigraphs.some((value) => {
     const match = pattern.exec(fold(value));
-    return match?.[1]?.replaceAll('.', '') === record.number && Number(match?.[2]) === Number(day);
+    return (
+      match !== null &&
+      match[1]?.replaceAll('.', '') === record.number &&
+      Number.parseInt(match[2] ?? '', 10) === Number(day)
+    );
   });
 }
 
@@ -106,6 +110,16 @@ function lastModified(
   const date = timestamp.toISOString().slice(0, 10);
   if (date >= signedDate && date <= observed.slice(0, 10)) return date;
   return undefined;
+}
+
+function transportCharset(contentType: string | null): string | undefined {
+  if (!contentType) return;
+  try {
+    return new MIMEType(contentType).params.get('charset') ?? undefined;
+  } catch (error) {
+    if (!(error instanceof TypeError)) throw error;
+    return undefined;
+  }
 }
 
 /** Return the first verified candidate, preserving failed attempts as notices. */
@@ -131,16 +145,11 @@ export async function readPlanalto(
         notes.push(`Planalto did not find /${path}.`);
         continue;
       }
-      const contentType = source.headers.get('content-type');
-      const charset = /charset\s*=\s*["']?([\w-]+)/i.exec(contentType ?? '')?.[1];
-      const header = new TextDecoder('windows-1252').decode(source.body.subarray(0, 16_384));
-      const declared = charset ?? /<meta\b[^>]*\bcharset\s*=\s*["']?([\w-]+)/i.exec(header)?.[1];
-      if (declared && !/^(?:utf-8|utf8|windows-1252|cp1252|iso-8859-1|us-ascii)$/i.test(declared)) {
-        notes.push(`Planalto candidate /${path} uses an unsupported charset.`);
-        continue;
-      }
-      const html = new TextDecoder(declared ?? 'windows-1252').decode(source.body);
-      const $ = load(html);
+      const charset = transportCharset(source.headers.get('content-type'));
+      const bytes = Buffer.from(source.body.buffer, source.body.byteOffset, source.body.byteLength);
+      const $ = loadBuffer(bytes, {
+        encoding: { maxBytes: 16_384, ...(charset && { transportLayerEncodingLabel: charset }) },
+      });
       const epigraphs = $('body p, body h1, body h2, body h3, body h4')
         .slice(0, 20)
         .toArray()
