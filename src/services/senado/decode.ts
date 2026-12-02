@@ -5,6 +5,11 @@ import { invalidResponse } from './request.js';
 export const nonblank = z.string().refine((value) => value.trim().length > 0);
 export const digits = z.string().regex(/^\d+$/u);
 
+/** Normalize a validated decimal identifier, including printed thousands separators. */
+export function normalizeNumber(number: string): string {
+  return number.replaceAll('.', '').replace(/^0+(?=\d)/u, '');
+}
+
 export function absent(value: unknown): unknown {
   return value === null || value === '' ? undefined : value;
 }

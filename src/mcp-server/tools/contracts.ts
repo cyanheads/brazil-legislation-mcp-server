@@ -206,6 +206,11 @@ export const pageOutput = {
     .describe('Page-size adjustments, source constraints or search guidance.'),
 };
 
+/** Hash the result-set identity independently of the requested window. */
+export function pageToken(identity: unknown): string {
+  return createHash('sha256').update(JSON.stringify(identity)).digest('base64url');
+}
+
 /** Binds continuation only to query identity and source generation, independent of the requested window. */
 export function pageInfo(
   input: { limit: number; offset: number; page_token?: string | undefined },
@@ -214,7 +219,7 @@ export function pageInfo(
   count: number,
   notices: string[] = [],
 ) {
-  const token = createHash('sha256').update(JSON.stringify(identity)).digest('base64url');
+  const token = pageToken(identity);
   if (input.page_token && input.page_token !== token)
     throw conflict('The result set or filters changed. Restart at offset 0.', {
       reason: 'page_changed',

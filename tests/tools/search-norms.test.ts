@@ -150,6 +150,175 @@ it('applies phrases, OR, prefix, and exclusions with the documented precedence',
   ).toEqual(['10', '30']);
 });
 
+it('preserves pre-expansion continuation tokens for literal searches', async () => {
+  const { createHash } = await import('node:crypto');
+  await seed();
+  const query = '"dados"';
+  const sort = 'oldest' as const;
+  const { identity, generation } = await mirror.search(
+    { query, sort, limit: 1, offset: 0 },
+    AbortSignal.timeout(5000),
+  );
+  const oldToken = createHash('sha256')
+    .update(JSON.stringify(['brlaw_search_norms', 'mirror', { query, sort }, identity, generation]))
+    .digest('base64url');
+  expect(await search({ query, sort, limit: 1, offset: 1, page_token: oldToken })).toMatchObject({
+    total: 2,
+    rows: [{ id: '30' }],
+  });
+});
+
+it('finishes a pre-expansion walk with its literal matches and original token', async () => {
+  const { createHash } = await import('node:crypto');
+  await seed([
+    ...summaries,
+    summary('15', { ementa: 'Acesso ao dado.' }),
+    summary('35', { ementa: 'Os dados.' }),
+  ]);
+  const query = 'dados';
+  const sort = 'oldest' as const;
+  const input = { query, sort, limit: 1 };
+  const { identity, generation } = await mirror.search(
+    { ...input, offset: 0 },
+    AbortSignal.timeout(5000),
+  );
+  const legacyToken = (tokenQuery = query, tokenGeneration = generation) =>
+    createHash('sha256')
+      .update(
+        JSON.stringify([
+          'brlaw_search_norms',
+          'mirror',
+          { query: tokenQuery, sort },
+          identity,
+          tokenGeneration,
+        ]),
+      )
+      .digest('base64url');
+  const oldToken = legacyToken();
+  expect(await search({ ...input, offset: 1, page_token: oldToken })).toMatchObject({
+    total: 3,
+    rows: [{ id: '30' }],
+    next_offset: 2,
+    page_token: oldToken,
+    notices: [],
+  });
+  expect(await search({ ...input, offset: 2, page_token: oldToken })).toMatchObject({
+    total: 3,
+    rows: [{ id: '35' }],
+    truncated: false,
+    notices: [],
+  });
+  const current = await search(input);
+  expect(current).toMatchObject({ total: 4, rows: [{ id: '10' }] });
+  expect(current.page_token).not.toBe(oldToken);
+  expect(await search({ ...input, offset: 1, page_token: current.page_token })).toMatchObject({
+    total: 4,
+    rows: [{ id: '15' }],
+  });
+  for (const invalid of [legacyToken('pessoais'), legacyToken(query, generation - 1), 'invalid']) {
+    await error(
+      { ...input, offset: 1, page_token: invalid },
+      JsonRpcErrorCode.Conflict,
+      'page_changed',
+    );
+  }
+});
+
+it('expands vetted number pairs inside boolean terms and reports the effective variants', async () => {
+  await seed([
+    summary('1', { ementa: 'Agrotóxicos, licitações, plataforma digital, regulamentos legais.' }),
+    summary('2', { ementa: 'Agrotóxico, licitação, plataformas digitais, regulamento legal.' }),
+    summary('3', { ementa: 'Agrotóxico, licitação, plataforma digitais, regulamento legal.' }),
+    summary('4', { ementa: 'Cais, mais, pais, sem, com.' }),
+    summary('5', { ementa: 'Cal, mal, pai, Sens, Cons.' }),
+    summary('6', {
+      ementa: `${'Abertura '.repeat(40)}Novas licitações ${'verificadas '.repeat(35)}`,
+    }),
+  ]);
+  const find = (query: string) => search({ query, sort: 'oldest' });
+  for (const [singular, plural] of [
+    ['agrotóxico', 'agrotóxicos'],
+    ['licitação', 'licitações'],
+    ['legal', 'legais'],
+    ['regulamento', 'regulamentos'],
+  ] as const) {
+    const exact = (await find(`"${singular}" OR "${plural}"`)).rows.map(({ id }) => id);
+    expect((await find(singular)).rows.map(({ id }) => id)).toEqual(exact);
+    expect((await find(plural)).rows.map(({ id }) => id)).toEqual(exact);
+  }
+  expect(await find('plataforma digital -digitais OR cais')).toMatchObject({
+    rows: [{ id: '1' }, { id: '4' }],
+  });
+  expect(await find('"plataforma digital" OR licitaçõe*')).toMatchObject({
+    rows: [{ id: '1' }, { id: '6' }],
+    notices: [],
+  });
+  const longQuery = Array.from({ length: 600 }, () => 'agrotóxico').join(' ');
+  expect(await find(longQuery)).toMatchObject({
+    rows: [{ id: '1' }, { id: '2' }, { id: '3' }],
+    notices: ['Expanded Portuguese number forms: agrotoxico / agrotoxicos.'],
+  });
+  for (const [q, id] of [
+    ['cais', '4'],
+    ['mais', '4'],
+    ['país', '4'],
+    ['cal', '5'],
+    ['mal', '5'],
+    ['pai', '5'],
+    ['sem', '4'],
+    ['com', '4'],
+    ['sens', '5'],
+    ['cons', '5'],
+  ] as const) {
+    expect(await find(q)).toMatchObject({ rows: [{ id }], notices: [] });
+  }
+  const query = 'licitacao';
+  const first = await search({ query, sort: 'oldest', limit: 1, ementa: 'snippet' });
+  expect(first).toMatchObject({
+    total: 4,
+    rows: [{ id: '1' }],
+    next_offset: 1,
+    notices: [expect.stringContaining('licitacoes')],
+  });
+  const next = await search({
+    query,
+    sort: 'oldest',
+    limit: 2,
+    offset: 1,
+    page_token: first.page_token,
+    ementa: 'snippet',
+  });
+  expect(next).toMatchObject({ rows: [{ id: '2' }, { id: '3' }], next_offset: 3 });
+  const last = await search({
+    query,
+    sort: 'oldest',
+    limit: 2,
+    offset: 3,
+    page_token: next.page_token,
+    ementa: 'snippet',
+  });
+  expect(last).toMatchObject({
+    rows: [{ id: '6', ementa: expect.stringMatching(/^… .*Novas licitações/) }],
+    truncated: false,
+  });
+  expect(
+    await search({ query, sort: 'oldest', limit: 201, offset: 5, page_token: next.page_token }),
+  ).toMatchObject({
+    rows: [],
+    limit: 200,
+    truncated: false,
+    notices: [expect.stringContaining('licitacoes'), expect.stringContaining('maximum page size')],
+  });
+  expect(await search({ query, year_to: 1980 })).toMatchObject({
+    total: 0,
+    rows: [],
+    notices: [
+      expect.stringContaining('licitacoes'),
+      expect.stringContaining('Search in Portuguese'),
+    ],
+  });
+});
+
 it('classifies malformed operators before opening the index and supplies recovery', async () => {
   for (const query of [
     'OR dados',
@@ -168,6 +337,27 @@ it('classifies malformed operators before opening the index and supplies recover
     });
     expect(result.content[0]).toMatchObject({ text: expect.stringContaining('Recovery:') });
   }
+});
+
+it('expands reversible Portuguese endings and leaves unpredictable plurals literal', async () => {
+  const { compileSearchQuery } = await import('@/services/mirror/compile-search-query.js');
+  for (const [singular, plural] of [
+    ['jovem', 'jovens'],
+    ['papel', 'papéis'],
+    ['lençol', 'lençóis'],
+    ['barril', 'barris'],
+    ['servidor', 'servidores'],
+    ['ação', 'ações'],
+  ] as const) {
+    const exact = compileSearchQuery(`"${singular}" OR "${plural}"`);
+    expect(exact.expansions).toEqual([]);
+    const fts = compileSearchQuery(singular);
+    expect(fts.expansions).toHaveLength(1);
+    expect(fts.match).toBe(`(${exact.match.split(' OR ').sort().join(' OR ')})`);
+    expect(compileSearchQuery(plural)).toEqual(fts);
+  }
+  for (const word of ['órgão', 'órgãos', 'mãe', 'mães', 'países', 'bens'])
+    expect(compileSearchQuery(word).expansions).toEqual([]);
 });
 
 it('normalizes padded exact numbers on both paths and rejects empty type selectors', async () => {

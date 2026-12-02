@@ -81,9 +81,11 @@ export interface SearchQuery {
   year_to?: number;
 }
 
+type NicknameQuery = { nickname: string };
+
 export type CandidateQuery =
   | { id: string }
-  | { nickname: string }
+  | (NicknameQuery & { fallback?: (NicknameQuery | { id: string }) & { years: number[] } })
   | {
       types: string[];
       number?: string;
@@ -245,7 +247,6 @@ function searchOptions(query: SearchQuery): QueryOptions {
     filters.push({ column: 'signed_date', op: 'lte', value: query.date_to });
   return {
     filters,
-    ...(query.query && { match: compileSearchQuery(query.query) }),
     sort:
       query.sort === 'relevance'
         ? 'relevance'
@@ -361,9 +362,14 @@ export function createLegislationMirror({
       });
     },
     /** Return query results and the dataset version to bind the continuation token. */
-    async search(query: SearchQuery, signal: AbortSignal) {
+    async search(
+      query: SearchQuery,
+      signal: AbortSignal,
+      literalContinuation?: (snapshot: Pick<Dataset, 'identity' | 'generation'>) => boolean,
+    ) {
       signal.throwIfAborted();
       const options = searchOptions(query);
+      const expanded = query.query ? compileSearchQuery(query.query) : undefined;
       try {
         const db = await store.raw();
         signal.throwIfAborted();
@@ -377,7 +383,16 @@ export function createLegislationMirror({
           ) {
             throw indexUnavailable();
           }
-          const { rows, total } = queryRows(db, options, query.ementa);
+          // A valid pre-expansion continuation must keep its original matches and rank.
+          const compiled =
+            query.query && expanded?.expansions.length && literalContinuation?.(data)
+              ? compileSearchQuery(query.query, false)
+              : expanded;
+          const { rows, total } = queryRows(
+            db,
+            { ...options, ...(compiled && { match: compiled.match }) },
+            query.ementa,
+          );
           return {
             rows: rows.map(({ summary, excerptStart }) =>
               projectEmenta(readSummary(summary), query.ementa, excerptStart),
@@ -386,6 +401,8 @@ export function createLegislationMirror({
             coverage: indexed,
             identity: data.identity,
             generation: data.generation,
+            ...(compiled?.expansions.length && { expandedMatch: compiled.match }),
+            expansions: compiled?.expansions ?? [],
           };
         });
       } catch (error) {
@@ -408,8 +425,20 @@ export function createLegislationMirror({
             )
             .get();
           const { completedAt } = readState(db);
+          const exact = candidateRows(db, query);
+          const fallback = 'nickname' in query && exact.length === 0 ? query.fallback : undefined;
+          const base = fallback ? candidateRows(db, fallback) : exact;
+          const rows = fallback
+            ? base.filter(({ date_signed }) =>
+                fallback.years.includes(Number(date_signed.slice(0, 4))),
+              )
+            : exact;
           return {
-            rows: candidateRows(db, query),
+            rows,
+            ...(fallback && {
+              matchedFallback: true,
+              fallbackYearMiss: base.length > 0 && rows.length === 0,
+            }),
             coverage: {
               ...(bounds &&
                 bounds.first !== null &&

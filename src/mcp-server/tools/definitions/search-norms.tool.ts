@@ -5,7 +5,7 @@ import { citationType } from '../../../domain/citations/resolve.js';
 import { mirror } from '../../../services/mirror/mirror.js';
 import { projectEmenta } from '../../../services/mirror/project-ementa.js';
 import { getReferenceSnapshot } from '../../../services/mirror/reference.js';
-import { normalizeNumber } from '../../../services/senado/norm-record.js';
+import { normalizeNumber } from '../../../services/senado/decode.js';
 import { expandTypeFamily, type VocabularyEntry } from '../../../services/senado/reference.js';
 import { observeYear } from '../../../services/senado/senado-service.js';
 import { normSummarySchema } from '../../../services/senado/types.js';
@@ -18,6 +18,7 @@ import {
   pageInfo,
   pageInput,
   pageOutput,
+  pageToken,
 } from '../contracts.js';
 
 const year = z.int().min(1000).max(9999).optional();
@@ -105,7 +106,7 @@ export const searchNorms = tool('brlaw_search_norms', {
   ],
   input: z.object({
     query: optionalText.describe(
-      'Accent-insensitive Portuguese search in ementas and nicknames. Separate required words with spaces, use uppercase OR between alternatives, double quotes for adjacent words, word* for a prefix, and -word to exclude a word from its alternative. Each alternative requires at least one positive term.',
+      'Accent-insensitive Portuguese search in ementas and nicknames. Separate required words with spaces and use uppercase OR between alternatives. Positive plain terms may match vetted singular and plural forms. Double-quote a word to keep it literal or a phrase to require adjacency. Use word* for a prefix and -word for a literal exclusion within its alternative. Each alternative requires at least one positive term.',
     ),
     types: z
       .array(z.string().trim().min(1))
@@ -281,14 +282,27 @@ export const searchNorms = tool('brlaw_search_norms', {
       limit: Math.min(limit, 200),
       offset,
     };
-    const page = await mirror.search(effective, ctx.signal).catch((error: unknown) => {
-      ctx.signal.throwIfAborted();
-      if (fallback && error instanceof McpError && error.data?.reason === 'index_unavailable')
-        throw fallback.error;
-      throw error;
-    });
+    const mirrorIdentity = ['brlaw_search_norms', 'mirror', filters];
+    const page = await mirror
+      .search(
+        effective,
+        ctx.signal,
+        page_token
+          ? ({ identity, generation }) =>
+              page_token === pageToken([...mirrorIdentity, identity, generation])
+          : undefined,
+      )
+      .catch((error: unknown) => {
+        ctx.signal.throwIfAborted();
+        if (fallback && error instanceof McpError && error.data?.reason === 'index_unavailable')
+          throw fallback.error;
+        throw error;
+      });
     const { observed_years: _, ...coverage } = page.coverage;
-    const notices = fallback ? [...typeNotices, fallback.notice] : typeNotices;
+    const notices = [...typeNotices];
+    if (page.expansions.length)
+      notices.push(`Expanded Portuguese number forms: ${page.expansions.join(', ')}.`);
+    if (fallback) notices.push(fallback.notice);
     return {
       source: 'mirror' as const,
       coverage,
@@ -296,7 +310,12 @@ export const searchNorms = tool('brlaw_search_norms', {
       rows: page.rows,
       ...pageInfo(
         { limit, offset, page_token },
-        ['brlaw_search_norms', 'mirror', filters, page.identity, page.generation],
+        [
+          ...mirrorIdentity,
+          page.identity,
+          page.generation,
+          ...(page.expandedMatch ? [page.expandedMatch] : []),
+        ],
         page.total,
         page.rows.length,
         page.total ? notices : [...notices, empty],
