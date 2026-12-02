@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.2.2](changelog/0.2.x/0.2.2.md) — 2026-12-02
+
+Trace later recorded changes for individual provisions in dated editions of Brazilian legislation.
+
 ## [0.2.1](changelog/0.2.x/0.2.1.md) — 2026-12-01
 
 Resolve more Senado citations and preserve the structure of published and consolidated legislative text.
