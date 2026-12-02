@@ -37,6 +37,15 @@ it('keeps a bare Roman numeral distinct from an explicit alínea', () => {
   expect(parseProvision('Art. 4º, II, c')?.key).toBe('/article:4/inciso:2/alinea:c');
 });
 
+it.each(['Art. 11, § 4, apenas o Caput', 'Art. 11, § 4, caput'])(
+  'normalizes the terminal paragraph caput in %s',
+  (label) => expect(parseProvision(label)?.address).toBe('Art. 11, § 4º, caput'),
+);
+
+it('rejects descendants after an explicitly caput-only qualifier', () => {
+  expect(parseProvision('Art. 11, § 4, apenas o Caput, II')).toBeUndefined();
+});
+
 it('keeps numeric incisos and items distinct after formatting', () => {
   const inciso = parseProvision('Art. 4º, Inciso 4000-A, alínea a');
   expect(inciso).toMatchObject({

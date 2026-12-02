@@ -13,7 +13,7 @@ export const lookupCitation = tool('brlaw_lookup_citation', {
       .array(z.string())
       .min(1)
       .describe(
-        'Citation strings such as Lei 13.709/2018, art. 7º, I or ADI 6587. Resolves the first 25 and lists any remaining inputs.',
+        'Citation strings such as Lei 13.709/2018, art. 7º, I, ADI 6587, art. 5º da CF, art. 10 do ADCT, or CPC/2015. Resolves the first 25 and lists any remaining inputs.',
       ),
   }),
   output: z.object({

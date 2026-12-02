@@ -16,6 +16,7 @@ export interface ProvisionComponent {
 
 export interface ProvisionAddress {
   address: string;
+  caputOnly?: true;
   components: ProvisionComponent[];
   key: string;
   scope?: string;
@@ -112,7 +113,7 @@ const annex = /^(?:anexo|annex(?:e)?|schedule)\b(?:\s+([0-9]+|[IVXLCDM]+|[A-Z])\
 const tails: [ProvisionKind, RegExp][] = [
   ['paragraph', /^par[aá]grafo\s+[uú]nico\b/i],
   ['paragraph', /^(?:§\s*|par[aá]grafo\s+)(\d+)\s*[º°o]?(?:\s*-\s*([a-z]+)\b)?/i],
-  ['caput', /^caput\b/i],
+  ['caput', /^(?:apenas\s+o\s+)?caput\b/i],
   ['alinea', /^(?:al[ií]nea\s+([a-z])\b|([a-z])\))/i],
   ['inciso', /^(?:inciso\s+([0-9]+|[IVXLCDM]+)|([IVXLCDM]+))\b(?:\s*-\s*([a-z]+)\b)?/i],
   ['item', /^(?:item\s+)?(\d+)(?:[.)])?/i],
@@ -155,6 +156,7 @@ export function parseProvision(input: string): ProvisionAddress | undefined {
     'alinea',
     'item',
   ];
+  let caputOnly = false;
   while (value) {
     const prior = components.at(-1)?.kind;
     const letter = bareAlinea.exec(value);
@@ -167,11 +169,12 @@ export function parseProvision(input: string): ProvisionAddress | undefined {
             .find(({ parsed }) => parsed !== null);
     if (!match?.parsed) return;
     const { kind, parsed } = match;
-    if (
-      prior &&
-      (order.indexOf(prior) >= order.indexOf(kind) || (prior === 'paragraph' && kind === 'caput'))
-    )
-      return;
+    const rest = value.slice(parsed[0].length).replace(/^[\s,;:]+/, '');
+    if (prior && order.indexOf(prior) >= order.indexOf(kind)) return;
+    if (kind === 'caput') {
+      caputOnly = /^apenas\b/i.test(parsed[0]);
+      if (rest && (caputOnly || prior === 'paragraph')) return;
+    }
     const token =
       kind === 'paragraph'
         ? parsed[1]
@@ -185,9 +188,8 @@ export function parseProvision(input: string): ProvisionAddress | undefined {
         ? numberOrRoman(token)
         : token.toLowerCase();
     if (normalized === undefined) return;
-    if (kind !== 'caput' || !value.slice(parsed[0].length).trim())
-      components.push({ kind, value: normalized });
-    value = value.slice(parsed[0].length).replace(/^[\s,;:]+/, '');
+    if (kind !== 'caput' || !rest) components.push({ kind, value: normalized });
+    value = rest;
   }
-  return formatProvision(components, scope);
+  return { ...formatProvision(components, scope), ...(caputOnly && { caputOnly: true }) };
 }

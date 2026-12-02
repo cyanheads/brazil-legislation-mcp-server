@@ -3,8 +3,9 @@ import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import { ficha } from '../../services/lexml/ficha.js';
 import { foldSearchText } from '../../services/mirror/fold-search-text.js';
 import { matchesNickname, mirror, verifiedFloor } from '../../services/mirror/mirror.js';
+import { normalizeNumber } from '../../services/senado/decode.js';
 import type { MetadataOptions } from '../../services/senado/metadata-cache.js';
-import { normalizeNumber } from '../../services/senado/norm-record.js';
+import { mpReissue } from '../../services/senado/mp-reissue.js';
 import { expandTypeFamily } from '../../services/senado/reference.js';
 import { detail, listByNumber } from '../../services/senado/senado-service.js';
 import {
@@ -77,6 +78,9 @@ const aliases = new Map(
     'codigo penal': '527942',
     'constituicao federal': '579494',
     'constituicao de 1988': '579494',
+    'constituicao da republica federativa do brasil': '579494',
+    cf: '579494',
+    crfb: '579494',
     'cf/88': '579494',
     adct: '604119',
     'ato das disposicoes constitucionais transitorias': '604119',
@@ -262,17 +266,68 @@ const nicknameIndexUnavailable = {
     'Use a Senado ID or a citation with type, number and year while the nickname index is unavailable.',
 } as const;
 
-function matchesReissue(row: NormSummary, reissue: string): boolean {
-  // Senado preserves the printed reissue in the title, even when its numeric field omits it.
-  const name = /^medida provisoria n(?:[.º°o]+|umero)? *(\d[\d.]*)[-‑–](\d+)\b/u.exec(
-    foldSearchText(row.name),
+function nicknameYear(nickname: string) {
+  const suffix = /^(.+?)\s*\/\s*(\d{2}|\d{4})$/u.exec(nickname);
+  if (!suffix?.[1] || !suffix[2]) return;
+  const base = suffix[1];
+  const years = candidateYears(suffix[2]);
+  return { base, years, id: aliases.get(base) };
+}
+
+async function resolveNickname<T = never>(
+  nickname: string,
+  signal: AbortSignal,
+  options?: MetadataOptions,
+  fromIndex?: (indexed: NonNullable<Awaited<ReturnType<typeof mirror.findCandidates>>>) => T,
+) {
+  const folded = foldSearchText(nickname);
+  const id = aliases.get(folded);
+  if (id && !fromIndex) return choose(await detail({ kind: 'id', id }, signal, options));
+  const qualifier = id ? undefined : nicknameYear(folded);
+  const indexed = await mirror.findCandidates(
+    id
+      ? { id }
+      : {
+          nickname,
+          ...(qualifier && {
+            fallback: {
+              ...(qualifier.id ? { id: qualifier.id } : { nickname: qualifier.base }),
+              years: qualifier.years,
+            },
+          }),
+        },
+    signal,
   );
-  return (
-    name?.[1] !== undefined &&
-    name[2] !== undefined &&
-    normalizeNumber(name[1]) === row.number &&
-    normalizeNumber(name[2]) === reissue
-  );
+  if (indexed?.rows.length) {
+    if (fromIndex) return fromIndex(indexed);
+    if (indexed.matchedFallback && qualifier) {
+      return resolveCandidates(
+        indexed.rows,
+        signal,
+        (record) =>
+          qualifier.years.includes(Number(record.date_signed.slice(0, 4))) &&
+          (qualifier.id
+            ? record.id === qualifier.id
+            : matchesNickname(record.nicknames, qualifier.base)),
+        options,
+      );
+    }
+    return resolveCandidates(
+      indexed.rows,
+      signal,
+      (record) => matchesNickname(record.nicknames, nickname),
+      options,
+    );
+  }
+  if (id) return choose(await detail({ kind: 'id', id }, signal, options));
+  if (qualifier?.id && !indexed?.fallbackYearMiss) {
+    return choose(
+      (await detail({ kind: 'id', id: qualifier.id }, signal, options)).filter(({ date_signed }) =>
+        qualifier.years.includes(Number(date_signed.slice(0, 4))),
+      ),
+    );
+  }
+  return indexed ? choose([]) : nicknameIndexUnavailable;
 }
 
 async function resolveParsed(
@@ -305,18 +360,8 @@ async function resolveParsed(
         };
       return choose(await detail({ kind: 'urn', urn: parsed.urn }, signal, options));
     }
-    case 'nickname': {
-      const id = aliases.get(foldSearchText(parsed.nickname));
-      if (id) return choose(await detail({ kind: 'id', id }, signal, options));
-      const candidates = await mirror.findCandidates({ nickname: parsed.nickname }, signal);
-      if (!candidates) return nicknameIndexUnavailable;
-      return resolveCandidates(
-        candidates.rows,
-        signal,
-        (record) => matchesNickname(record.nicknames, parsed.nickname),
-        options,
-      );
-    }
+    case 'nickname':
+      return resolveNickname(parsed.nickname, signal, options);
     case 'citation': {
       const { reissue } = parsed;
       const family = new Set(expandTypeFamily(parsed.type));
@@ -333,13 +378,13 @@ async function resolveParsed(
       } else if (parsed.number) {
         const rows = await listByNumber(parsed.type, parsed.number, signal, options);
         return resolveCandidates(
-          reissue ? rows.filter((row) => matchesReissue(row, reissue)) : rows,
+          reissue ? rows.filter((row) => mpReissue(row) === reissue) : rows,
           signal,
           (r) =>
             r.number === parsed.number &&
             r.type !== undefined &&
             family.has(r.type) &&
-            (!reissue || matchesReissue(r, reissue)),
+            (!reissue || mpReissue(r) === reissue),
           options,
         );
       } else if (parsed.date) {
@@ -359,7 +404,7 @@ async function resolveParsed(
           (r) =>
             (!parsed.date || r.date_signed === parsed.date) &&
             (!parsed.number || r.number === parsed.number) &&
-            (!reissue || matchesReissue(r, reissue)) &&
+            (!reissue || mpReissue(r) === reissue) &&
             r.type !== undefined &&
             family.has(r.type),
         ),
@@ -415,7 +460,7 @@ export function parseRequest(selector: string, allowId: boolean) {
       connector.lastIndex = gap.index + gap[0].length;
       if (!connector.test(selector)) continue;
       adct.lastIndex = connector.lastIndex;
-      if (adct.test(selector)) continue;
+      if (adct.test(selector) && adct.lastIndex !== selector.length) continue;
       const provision = parseProvision(selector.slice(0, gap.index));
       if (provision)
         return {
@@ -466,31 +511,31 @@ export function resolve(selector: string, signal: AbortSignal, doctrine?: Doctri
 
 /** Read index summaries for lookup without relaxing live confirmation in the detail tools. */
 async function resolveLookup(parsed: Parsed, signal: AbortSignal, options: MetadataOptions) {
-  if (parsed.kind === 'citation' || parsed.kind === 'nickname') {
-    const id =
-      parsed.kind === 'nickname' ? aliases.get(foldSearchText(parsed.nickname)) : undefined;
-    const query =
-      parsed.kind === 'citation'
-        ? {
-            types: expandTypeFamily(parsed.type),
-            ...(parsed.number !== undefined && { number: parsed.number }),
-            ...(parsed.years !== undefined && { years: parsed.years }),
-            ...(parsed.date !== undefined && { date: parsed.date }),
-            ...(parsed.sequence !== undefined && { sequence: parsed.sequence }),
-          }
-        : id
-          ? { id }
-          : { nickname: parsed.nickname };
-    const indexed = await mirror.findCandidates(query, signal);
+  if (parsed.kind === 'nickname')
+    return resolveNickname(parsed.nickname, signal, options, ({ rows, coverage }) => ({
+      ...choose(rows),
+      source: 'index' as const,
+      coverage,
+    }));
+  if (parsed.kind === 'citation') {
+    const indexed = await mirror.findCandidates(
+      {
+        types: expandTypeFamily(parsed.type),
+        ...(parsed.number !== undefined && { number: parsed.number }),
+        ...(parsed.years !== undefined && { years: parsed.years }),
+        ...(parsed.date !== undefined && { date: parsed.date }),
+        ...(parsed.sequence !== undefined && { sequence: parsed.sequence }),
+      },
+      signal,
+    );
     if (indexed) {
-      const reissue = parsed.kind === 'citation' ? parsed.reissue : undefined;
+      const { reissue } = parsed;
       const rows = reissue
-        ? indexed.rows.filter((row) => matchesReissue(row, reissue))
+        ? indexed.rows.filter((row) => mpReissue(row) === reissue)
         : indexed.rows;
       if (rows.length)
         return { ...choose(rows), source: 'index' as const, coverage: indexed.coverage };
     }
-    if (parsed.kind === 'nickname' && !id) return indexed ? choose([]) : nicknameIndexUnavailable;
   }
   return resolveParsed(parsed, signal, undefined, options);
 }

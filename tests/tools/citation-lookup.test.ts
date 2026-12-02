@@ -343,6 +343,115 @@ it('resolves ADCT names by live ID without a completed index', async () => {
   expect(fetchMock.mock.calls.map(([url]) => url.href)).toEqual([`${api}604119.json`]);
 });
 
+it('resolves constitutional aliases, standalone ADCT and year-qualified code nicknames', async () => {
+  const constitution = {
+    ...adct,
+    id: '579494',
+    name: 'Constituição da República Federativa do Brasil',
+  };
+  await seed(
+    [
+      adct,
+      constitution,
+      { ...lgpd, id: '584917', date_signed: '2015-03-16', nicknames: ['CPC'] },
+      { ...lgpd, id: '547745', date_signed: '1973-01-11', nicknames: ['CPC'] },
+      { ...lgpd, id: '552282', date_signed: '2002-01-10', nicknames: ['CC'] },
+      { ...lgpd, id: '573283', date_signed: '1916-01-01', nicknames: ['CC'] },
+      { ...lgpd, id: '3', date_signed: '2015-12-02', nicknames: ['CPC Especial/1973'] },
+      { ...lgpd, id: '4', date_signed: '1973-01-12', nicknames: ['CPC Especial'] },
+      { ...lgpd, id: '5', date_signed: '1973-01-13', nicknames: ['CPC Especial'] },
+    ],
+    1916,
+    2015,
+  );
+  const fetchMock = network({});
+  const { results } = await lookup([
+    'art. 5º da CF',
+    'CF, art. 5º',
+    'art. 5º, LXIII, da CRFB/88',
+    'art. 10 do ADCT',
+    'art. 1.015 do CPC/2015',
+    'CC/2002, art. 186',
+    'CF/1988',
+    'CPC/73',
+    constitution.name,
+    'CF/88',
+    'CPC',
+    'CC',
+    'CPC/1999',
+    'CPC Especial/1973',
+    'CPC Especial/73',
+    'ADCT, art. 10',
+    'art. 10 do ADCT da Constituição Federal',
+  ]);
+  expect(results.map(({ norm, status, provision }) => [norm?.id ?? status, provision])).toEqual([
+    ['579494', 'Art. 5º'],
+    ['579494', 'Art. 5º'],
+    ['579494', 'Art. 5º, LXIII'],
+    ['604119', 'Art. 10'],
+    ['584917', 'Art. 1015'],
+    ['552282', 'Art. 186'],
+    ['579494', undefined],
+    ['547745', undefined],
+    ['579494', undefined],
+    ['579494', undefined],
+    ['ambiguous', undefined],
+    ['ambiguous', undefined],
+    ['not_found', undefined],
+    ['3', undefined],
+    ['ambiguous', undefined],
+    ['604119', 'Art. 10'],
+    ['579494', 'ADCT, Art. 10'],
+  ]);
+  expect(results[14]?.candidates?.map(({ id }) => id)).toEqual(['5', '4']);
+  expect(results[0]).toMatchObject({ source: 'index', coverage: { indexed_year_from: 1916 } });
+  expect(fetchMock).not.toHaveBeenCalled();
+});
+
+it('confirms the year and nickname on live detail and resolves built-in aliases on a cold index', async () => {
+  const { resolve } = await import('@/domain/citations/resolve.js');
+  const constitutionDetail = {
+    tipo: 'CF',
+    descricao: 'Constituição Federal',
+    normaNome: 'Constituição Federal',
+    norma: 'CF-1988-10-05',
+    dataassinatura: '05/10/1988',
+  };
+  const cpc = {
+    ...identity,
+    norma: 'LEI-13709-1973-01-11',
+    dataassinatura: '11/01/1973',
+    apelido: 'CPC',
+  };
+  const fetchMock = network({
+    [`${api}579494.json`]: () => detail('579494', constitutionDetail),
+    [`${api}547745.json`]: () => detail('547745', { ...cpc, dataassinatura: '11/01/1974' }),
+    [`${api}584917.json`]: () => detail('584917', { ...cpc, dataassinatura: '16/03/2015' }),
+  });
+  const { results } = await lookup(['CF/1988', 'CRFB/1973', 'CPC/1973']);
+  expect(results.map(({ norm, reason }) => norm?.id ?? reason)).toEqual([
+    '579494',
+    'not_found',
+    'index_unavailable',
+  ]);
+  expect(fetchMock.mock.calls.map(([url]) => url.href)).toEqual([`${api}579494.json`]);
+  await mirrorModule.mirror.close();
+  await seed(
+    [
+      { ...lgpd, id: '547745', date_signed: '1973-01-11', nicknames: ['CPC'] },
+      { ...lgpd, id: '584917', date_signed: '2015-03-16', nicknames: ['CPC'] },
+    ],
+    1973,
+    2015,
+  );
+  expect(await resolve('art. 1.015 do CPC/2015', signal)).toMatchObject({
+    found: true,
+    record: { id: '584917' },
+    provision: 'Art. 1015',
+  });
+  expect(await resolve('CPC/1973', signal)).toMatchObject({ found: false, reason: 'not_found' });
+});
+
 it('accepts ordinal first days and year-only wording in indexed citations', async () => {
   await seed(
     [
