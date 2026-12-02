@@ -1,6 +1,6 @@
 # brazil-legislation-mcp-server - Directory Structure
 
-Generated on: 2026-12-01 16:57:02
+Generated on: 2026-12-02 11:26:09
 
 ```text
 brazil-legislation-mcp-server/
@@ -170,6 +170,7 @@ brazil-legislation-mcp-server/
 │   │   │   ├── fold-search-text.ts
 │   │   │   ├── lifecycle.ts
 │   │   │   ├── mirror.ts
+│   │   │   ├── portuguese-number-variant.ts
 │   │   │   ├── project-ementa.ts
 │   │   │   ├── reference.ts
 │   │   │   ├── schema.ts
@@ -178,6 +179,7 @@ brazil-legislation-mcp-server/
 │   │   ├── senado/
 │   │   │   ├── decode.ts
 │   │   │   ├── metadata-cache.ts
+│   │   │   ├── mp-reissue.ts
 │   │   │   ├── norm-metadata.ts
 │   │   │   ├── norm-record.ts
 │   │   │   ├── provision-refs.ts

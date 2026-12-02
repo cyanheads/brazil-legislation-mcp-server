@@ -46,7 +46,7 @@ Brazilian federal legislation from the Senado Federal's open-data catalog, which
 ### `brlaw_search_norms` <sub>tool</sub>
 
 - `query` matches Portuguese ementas and nicknames without regard to accents. Filter by `types` (Senado codes from `brlaw_list_reference`, in any case; a family code such as `LEI` adds its subtypes, citation abbreviations `MP`, `LC`, `DL`, and `EC` read as `MPV`, `LCP`, `DEL`, and `EMC`, and an unknown code fails as `invalid_type`), `number`, and either `year_from`/`year_to` or `date_from`/`date_to`. `sort` defaults to `relevance` with a query and `newest` without one; `oldest` is also available
-- Separate words require all terms. Use `agrotóxicos OR pesticidas` for alternatives, `"dados pessoais"` for a phrase, `agrotox*` for a prefix, or `dados -pessoais` for exclusion. Each alternative needs a positive term. Omit `types` to search all types
+- Separate words require all terms. A plain word such as `agrotóxico` also matches its supported number variant (`agrotóxicos`). The search notice lists the expansions. Use `"agrotóxico"` for one literal form, `agrotóxicos OR pesticidas` for alternatives, `"dados pessoais"` for a phrase, `agrotox*` for a prefix, or `dados -pessoais` for a literal exclusion. Each alternative needs a positive term. Omit `types` to search all types
 - STF ruling rows default to an excerpt of the Portuguese ementa. Other rows retain the full summary. Set `ementa: "full"` or `"snippet"` to select one mode for all rows. `brlaw_get_norm` returns the full ementa when Senado supplies it
 - A query-free search bounded to one signature year tries Senado first (`source: "senado"`, with `observed_at`). On a transient failure, a completed index can serve the same year if it has an observation for it. The response names the failed read and reports `source: "mirror"` with `coverage`. Other searches require the index
 
@@ -59,6 +59,7 @@ Brazilian federal legislation from the Senado Federal's open-data catalog, which
 - A completed index can answer typed citations and nicknames with dated coverage. Typed misses and built-in aliases without an indexed match can go live. Other nicknames require the index. Use `brlaw_get_norm` for current metadata
 - `Lei Federal nº 13.709/2018`, `Lei nº 8.078/1990 (CDC)`, `MP 2.200-2/2001`, and `art. 5º da Constituição Federal` are accepted. Submit one provision per citation
 - Numbered acts accept a signature year (`Lei nº 13.709, de 2018`) or a full date (`Decreto-Lei nº 5.452, de 1º de maio de 1943`). An article can use Portuguese thousands grouping, as in `Lei 10.406/2002, Art. 1.052`
+- A nickname can carry a signature year to select one code, as in `art. 1.015 do CPC/2015` or `CC/2002, art. 186`. `CF` and `CRFB/88` select the Constitution. `art. 10 do ADCT` selects the standalone ADCT
 - Paste a Senado STF ruling title or cite a delegated law, Câmara or Congresso resolution, revision amendment, or veto message by name or type code. For a constitutional revision amendment, use the Senado code `EMR` or the citation alias `ECR`. `ADCT` resolves to the separate transitional provisions record (`604119`)
 - A bare Roman letter such as `c` is read as an inciso where an inciso can appear. Use `alínea c` or `c)` for the lettered subdivision, or use `II, c` when it follows an inciso
 
@@ -75,22 +76,23 @@ Brazilian federal legislation from the Senado Federal's open-data catalog, which
 
 - Defaults to consolidated Portuguese text: the Senado compilation, then the Câmara compilation, then Planalto, then the original publication. `version: "as_published"`, an exact `publication_id`, or `language: "en"` / `"fr"` (Senado translations) selects another edition; `include_superseded` shows Planalto's struck text
 - Select `articles` (the first 10 are processed, the rest returned in `remaining_articles`) or `sections`. `kind` is `whole`, `outline`, `selected`, or `unavailable`; text over 24,000 characters returns an outline whose section IDs go back in `sections` with the same edition. A repeated section ID returns `same_as_selection`, the one-based position of its first result
-- Each response names its `source`, `source_date`, and `source_date_basis`. `acts_after_source` lists recorded wording changes after that date, or reports `status: "unknown"` when the source has no comparable date
+- Each response names its `source`, `source_date`, and `source_date_basis`. `acts_after_source` lists later recorded acts affecting wording, placement or force, or reports `status: "unknown"` when the source has no comparable date
+- For a dated edition, a recognized article selection can carry `later_changes`, including evidence for a provision missing from that edition. An empty array means no later item matched the resolved scope. A missing article whose scope cannot be determined has no `later_changes` field. The recorded act and address identify what to check before quoting
 
 ---
 
 ### `brlaw_get_changes` <sub>tool</sub>
 
-- `direction` is `changed_by` (default), `changes`, or `both`. `view` is `by_act` (default) or `by_article`. Append a provision to `norm` for incoming items at or below that address. Outgoing addresses refer to provisions of the other norm
+- `direction` is `changed_by` (default), `changes`, or `both`. `view` is `by_act` (default) or `by_article`. Append a provision to `norm` for incoming items at or below that address and items recorded on an enclosing provision. Items marked `scope: "enclosing"` point to a broader change to inspect. Outgoing addresses refer to provisions of the other norm
 - Filter by `relation_kinds`, `actions`, `act_classes` such as `stf_ruling`, and signature dates. Portuguese labels from `brlaw_list_reference` accept unambiguous case- and accent-insensitive spellings. Use the exact label when spellings collide
-- Rows carry the Portuguese relation label, notes, and affected provisions where Senado records them; each provision item's `changes_text` says whether its action changes wording
+- Rows carry the Portuguese relation label, notes, and affected provisions where Senado records them. Each provision item's `changes_text` flags recorded actions affecting wording, placement or force
 - `unclassified_count` counts related acts without enough evidence to classify, and `filter_may_exclude_unclassified` flags an `act_classes` filter that may drop them; add `unclassified` to keep them
 
 ---
 
 ### `brlaw_list_reference` <sub>tool</sub>
 
-- `topic: "overview"` (default) returns citation, URN, and provision examples, source credits, the actions counted as wording changes, and index `coverage`. `types`, `publications`, `relations`, and `actions` page the Senado vocabularies, with `snapshot` naming whether they came from the bundle or a live refresh
+- `topic: "overview"` (default) returns citation, URN, and provision examples, source credits, the actions included in dated change evidence, and index `coverage`. `types`, `publications`, `relations`, and `actions` page the Senado vocabularies, with `snapshot` naming whether they came from the bundle or a live refresh
 - Supply `query` on a vocabulary topic to match a substring of its label, abbreviation, or code. For example, `{"topic":"types","query":"delegada"}` finds the type for a delegated law. Keep the same query when continuing a page
 - In citations, `ADC` is the STF action. In Senado type filters, `ADC` is Ato Declaratório and the STF action is `ADCon`
 
