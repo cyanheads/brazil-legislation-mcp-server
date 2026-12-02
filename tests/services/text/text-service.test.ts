@@ -329,3 +329,264 @@ it('recognizes a document article inside Planalto indentation without exposing q
   expect(result.blocks[1]?.markdown).toBe('> “Nova ementa.”');
   expect(result.blocks[3]?.markdown).toContain('> § 1º. Matéria.');
 });
+
+it('keeps a displayed closing formula and annex in the full document', () => {
+  const result = parseText(
+    load(`
+    <p>Art. 1º Conteúdo.</p>
+    <p>Brasília, 14 de agosto de 2018; 197º da Independência e 130º da República.</p>
+    <p>Este texto não substitui o publicado no DOU.</p>
+    <p>ANEXO I</p><p>Art. 1º Conteúdo do anexo.</p>`),
+    portal,
+    false,
+  );
+  expect(result.blocks.map(({ markdown }) => markdown)).toEqual([
+    'Art. 1º Conteúdo.',
+    'Brasília, 14 de agosto de 2018; 197º da Independência e 130º da República.',
+    'Este texto não substitui o publicado no DOU.',
+    'ANEXO I',
+    'Art. 1º Conteúdo do anexo.',
+  ]);
+  expect(result.notices).toEqual(['Este texto não substitui o publicado no DOU.']);
+});
+
+it('separates CF and ADCT after an indented heading', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(
+      async () =>
+        new Response(`
+    <meta charset="utf-8"><p>CONSTITUIÇÃO DA REPÚBLICA FEDERATIVA DO BRASIL DE 1988</p>
+    <p>Art. 10. Redação constitucional.</p>
+    <blockquote><p align="center"><b><a name="adct"></a>ATO DAS DISPOSIÇÕES CONSTITUCIONAIS TRANSITÓRIAS</b></p>
+    <p>(Vide Emenda Constitucional nº 132)</p></blockquote>
+    <div><p>Art. 10. Redação transitória.</p>
+    <p><strike>Art. 76-A. Redação anterior.</strike></p>
+    <p>Art. 76-A. Redação atual.</p></div>`),
+    ),
+  );
+  const result = await readText(
+    {
+      ...record,
+      id: '579494',
+      type: 'CON',
+      number: undefined,
+      date_signed: '1988-10-05',
+      publications: [],
+    },
+    { articles: ['Art. 10', 'CF, Art. 10', 'ADCT, Art. 10', 'ADCT, Art. 76-A'] },
+    signal,
+  );
+  expect(result).toMatchObject({
+    kind: 'selected',
+    selections: [
+      { status: 'ambiguous', candidates: ['CF, Art. 10', 'ADCT, Art. 10'] },
+      { status: 'found', markdown: 'Art. 10. Redação constitucional.' },
+      { status: 'found', markdown: 'Art. 10. Redação transitória.' },
+      { status: 'found', markdown: 'Art. 76-A. Redação atual.' },
+    ],
+  });
+});
+
+it('recognizes indented grouping paragraphs and an anchorless article after a chapter heading', () => {
+  const result = parseText(
+    load(`
+    <p>Art. 31. Texto.</p>
+    <blockquote><p align="center"><b>TÍTULO V<br>DAS PENAS</b></p>
+    <p align="center"><b>CAPÍTULO I<br>DAS ESPÉCIES DE PENA</b></p></blockquote>
+    <p align="center">Do Contrato de Administração Fiduciária de Garantias</p>
+    <blockquote><p class="texto2">Art. 853-A. Garantia.</p><p>§ 1º Obrigação.</p>
+    <p>I - Hipótese.</p><p>a) Caso.</p></blockquote>
+    <p>Art. 854. Outro.</p>`),
+    portal,
+    false,
+  );
+  expect(
+    result.blocks.map(({ heading, provision }) => heading?.label ?? provision?.address),
+  ).toEqual([
+    'Art. 31',
+    'TÍTULO V DAS PENAS',
+    'CAPÍTULO I DAS ESPÉCIES DE PENA — Do Contrato de Administração Fiduciária de Garantias',
+    'Art. 853-A',
+    'Art. 853-A, § 1º',
+    'Art. 853-A, § 1º, I',
+    'Art. 853-A, § 1º, I, alínea a',
+    'Art. 854',
+  ]);
+});
+
+it('keeps surviving notes with the struck provision and stops at the enactment sign-off', async () => {
+  const html = `<meta charset="utf-8"><p>LEI Nº 13.709, DE 14 DE AGOSTO DE 2018</p>
+    <p>Art. 55. (VETADO).</p>
+    <p><strike>Art. 55-A. Antigo.</strike></p>
+    <p><strike>§ 1º. Antigo.</strike> <a href="/act.htm">(Revogado pela Lei X)</a></p>
+    <p>Art. 55-A. Atual.</p>
+    <p><strike>Art. 55-B. Antigo.</strike> <a href="/act.htm">(Revogado pela Lei X)</a></p>
+    <p>Art. 65. Vigência.</p><p>I-A - Prazo atual.</p>
+    <p><strike>I-A - Medida provisória.</strike> (Convertida na Lei Y)</p>
+    <p>Brasília, 14 de agosto de 2018; 197º da Independência e 130º da República.</p>
+    <p>Assinatura</p><p>Este texto não substitui o publicado no DOU.</p>
+    <p>ANEXO I</p><p>Art. 1º Texto do anexo.</p>`;
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(
+      async () =>
+        new Response(html, {
+          headers: { 'Last-Modified': 'Sat, 01 Jan 2022 12:00:00 GMT' },
+        }),
+    ),
+  );
+  const input = {
+    articles: [
+      'Art. 55',
+      'Art. 55-A',
+      'Art. 55-A, § 1º',
+      'Art. 55-B',
+      'Art. 65, I-A',
+      'Art. 65',
+      'Anexo I',
+    ],
+  };
+  const norm = { ...record, publications: [] };
+  const current = await readText(norm, input, signal);
+  expect(current).toMatchObject({
+    kind: 'selected',
+    selections: [
+      { status: 'found', markdown: 'Art. 55. (VETADO).' },
+      { status: 'found', markdown: 'Art. 55-A. Atual.' },
+      {
+        status: 'found',
+        address: 'Art. 55-A, § 1º',
+        markdown: expect.stringContaining('Revogado pela Lei X'),
+      },
+      {
+        status: 'found',
+        address: 'Art. 55-B',
+        markdown: 'Art. 55-B. [(Revogado pela Lei X)](<https://www.planalto.gov.br/act.htm>)',
+      },
+      { status: 'found', markdown: 'I-A - Prazo atual.' },
+      { status: 'found', markdown: 'Art. 65. Vigência.\n\nI-A - Prazo atual.' },
+      { status: 'found', markdown: 'ANEXO I\n\nArt. 1º Texto do anexo.' },
+    ],
+  });
+  const history = await readText(norm, { ...input, include_superseded: true }, signal);
+  expect(history).toMatchObject({
+    kind: 'selected',
+    selections: [
+      { status: 'found', markdown: 'Art. 55. (VETADO).' },
+      { status: 'found' },
+      {
+        status: 'found',
+        address: 'Art. 55-A, § 1º',
+        markdown: expect.stringContaining('<del>§ 1º. Antigo.</del>'),
+      },
+      { status: 'found', markdown: expect.stringContaining('<del>Art. 55-B. Antigo.</del>') },
+      { status: 'found' },
+      { status: 'found', markdown: expect.stringContaining('<del>I-A - Medida provisória.</del>') },
+      { status: 'found' },
+    ],
+  });
+  const whole = await readText(norm, {}, signal);
+  expect(whole).toMatchObject({
+    kind: 'whole',
+    markdown: expect.stringContaining('Assinatura'),
+    notices: expect.arrayContaining(['Este texto não substitui o publicado no DOU.']),
+  });
+});
+
+it('ends Câmara article selections at the enactment formula', async () => {
+  const html = office.replace(
+    '<p>Art. 27. Outra matéria.</p>',
+    '<p>Art. 922. Vigência.</p><p>Rio de Janeiro, 1º de maio de 1943; 122º da Independência e 55º da República.</p><p>GETÚLIO VARGAS</p>',
+  );
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => new Response(html)),
+  );
+  const result = await readText(
+    {
+      ...record,
+      publications: record.publications.map((item) =>
+        item.kind === 'ATMVA' ? { ...item, kind: 'ATMVACD' } : item,
+      ),
+    },
+    { articles: ['Art. 922'] },
+    signal,
+  );
+  expect(result).toMatchObject({
+    kind: 'selected',
+    source: 'camara_compilation',
+    selections: [{ status: 'found', markdown: 'Art. 922. Vigência.' }],
+  });
+});
+
+it('keeps printed ordinals and ordinary article and paragraph boundaries', () => {
+  const parsed = parseText(
+    load(
+      '<p>Art. 1º Atual.</p><p>§ 1º. Redação.</p><p>Art. 20 Outro.</p><p>§ 10 Outro.</p><p>Art. 2obra integrada.</p>',
+    ),
+    portal,
+    false,
+  );
+  expect(parsed.blocks.map(({ provision }) => provision?.address)).toEqual([
+    'Art. 1º',
+    'Art. 1º, § 1º',
+    'Art. 20',
+    'Art. 20, § 10',
+    undefined,
+  ]);
+});
+
+it('indexes Planalto ordinals written with a superscript ASCII o', () => {
+  const parsed = parseText(
+    load(
+      '<p>Art. 2<sup>o</sup> Vigência.</p><p>§ 1<sup>o</sup>. Base.</p><p>Art. 3 Outro.</p><p>§ 2obra integrada.</p>',
+    ),
+    portal,
+    false,
+  );
+  expect(parsed.blocks.map(({ provision }) => provision?.address)).toEqual([
+    'Art. 2º',
+    'Art. 2º, § 1º',
+    'Art. 3º',
+    undefined,
+  ]);
+  expect(parsed.blocks[0]?.markdown).toBe('Art. 2<sup>o</sup> Vigência.');
+});
+
+it('keeps old descendants and fragments out of active selections and in the full document', async () => {
+  const html = `<meta charset="utf-8"><p>LEI Nº 13.709, DE 14 DE AGOSTO DE 2018</p>
+    <p><s>Art. 10. Original.</s> (Revogado)</p>
+    <p>§ 1º. Old paragraph.</p><p>I - Old inciso.</p><p><s>Art. 10. Earlier.</s>A</p>
+    <p>Art. 10. Current.</p><p>§ 1º. Current paragraph.</p><p>I - Current inciso.</p>
+    <p>Art. 11. Following provision.</p>`;
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => new Response(html)),
+  );
+  const norm = { ...record, publications: [] };
+  const request = { articles: ['Art. 10', 'Art. 10, § 1º', 'Art. 10, § 1º, I'] };
+  const active = await readText(norm, request, signal);
+  expect(active).toMatchObject({
+    kind: 'selected',
+    selections: [
+      { markdown: 'Art. 10. Current.\n\n§ 1º. Current paragraph.\n\nI - Current inciso.' },
+      { markdown: '§ 1º. Current paragraph.\n\nI - Current inciso.' },
+      { markdown: 'I - Current inciso.' },
+    ],
+  });
+  const historical = await readText(norm, { ...request, include_superseded: true }, signal);
+  expect(historical).toMatchObject({
+    kind: 'selected',
+    selections: [
+      { markdown: expect.stringContaining('<del>Art. 10. Earlier.</del>A') },
+      { markdown: '§ 1º. Current paragraph.\n\nI - Current inciso.' },
+      { markdown: 'I - Current inciso.' },
+    ],
+  });
+  const whole = await readText(norm, {}, signal);
+  expect(whole).toMatchObject({
+    kind: 'whole',
+    markdown: expect.stringContaining('I - Old inciso.\n\nA'),
+  });
+});

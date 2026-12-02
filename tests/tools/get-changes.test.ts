@@ -149,6 +149,115 @@ it('keeps omitted and empty history filters equivalent', async () => {
   });
 });
 
+it('includes enclosing evidence without assigning caput actions to a sibling', async () => {
+  const caput = 'Art. 11, § 4, apenas o Caput  ';
+  const sources = [
+    'Art. 11',
+    'Art. 11, caput',
+    caput,
+    'Art. 11, § 4, Inciso 1, alínea a, item 2',
+    'Art. 11, § 4, Inciso 2',
+    'Art. 11, § 3',
+    'ADCT, Art. 11, § 4',
+    'Arts. 10 a 11',
+  ];
+  network({
+    ...fixture,
+    vides: {
+      vide: [
+        {
+          ...fixture.vides.vide[0],
+          itens: { item: sources.map((dispositivo) => ({ dispositivo, comentario: ordinary })) },
+        },
+      ],
+    },
+  });
+  const norm = `${id}, Art. 11, § 4`;
+  expect(await call({ norm })).toMatchObject({
+    rows: [
+      {
+        items: [
+          { address: 'Art. 11', scope: 'enclosing' },
+          { address: 'Art. 11, § 4º, caput', senado_address: caput },
+          { address: 'Art. 11, § 4º, I, alínea a, item 2' },
+          { address: 'Art. 11, § 4º, II' },
+        ],
+      },
+    ],
+    notices: [expect.stringContaining('unplaced')],
+  });
+  const input = { norm, view: 'by_article', limit: 1 } as const;
+  const first = await call(input);
+  expect(first).toMatchObject({
+    total: 4,
+    rows: [{ address: 'Art. 11', acts: [{ items: [{ scope: 'enclosing' }] }] }],
+    next_offset: 1,
+    truncated: true,
+  });
+  expect(await call({ ...input, offset: 1, page_token: first.page_token })).toMatchObject({
+    rows: [{ address: 'Art. 11, § 4º, caput' }],
+    next_offset: 2,
+  });
+  expect(await call({ ...input, offset: 4, page_token: first.page_token })).toMatchObject({
+    total: 4,
+    rows: [],
+    truncated: false,
+  });
+  expect(await call({ norm: `${norm}, I, alínea a` })).toMatchObject({
+    rows: [
+      {
+        items: [
+          { address: 'Art. 11', scope: 'enclosing' },
+          { address: 'Art. 11, § 4º, I, alínea a, item 2' },
+        ],
+      },
+    ],
+  });
+  expect(await call({ norm: `${norm}, caput` })).toMatchObject({
+    rows: [
+      {
+        items: [
+          { address: 'Art. 11', scope: 'enclosing' },
+          { address: 'Art. 11, § 4º, caput', senado_address: caput },
+        ],
+      },
+    ],
+  });
+  expect(await call({ norm, actions: ['Supressão'] })).toMatchObject({ total: 0, rows: [] });
+  await failure(
+    { norm, direction: 'changes' },
+    JsonRpcErrorCode.InvalidParams,
+    'invalid_change_direction',
+    'changed_by',
+  );
+});
+
+it('normalizes a qualified outgoing MP provision under the affected act', async () => {
+  const name = 'Medida Provisória nº 2.226 de 04/09/2001';
+  const address = 'Art. 2, caput [Medida Provisória nº 2.226-0 de 04/09/2001]';
+  network({
+    ...fixture,
+    edivs: {
+      ediv: {
+        codnormaAnterior: '559133',
+        nomeNormaAnterior: name,
+        comentario: alteration,
+        itens: { item: { dispositivo: address, comentario: 'Revogação' } },
+      },
+    },
+  });
+  expect(await call({ norm: id, direction: 'changes', view: 'by_article' })).toMatchObject({
+    total: 1,
+    rows: [
+      {
+        norm_id: '559133',
+        address: 'Art. 2º, caput',
+        acts: [{ items: [{ senado_address: address }] }],
+      },
+    ],
+  });
+});
+
 async function failure(
   input: z.input<typeof tool.input>,
   code: number,

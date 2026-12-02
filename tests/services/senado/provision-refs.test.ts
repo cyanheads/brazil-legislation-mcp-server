@@ -2,6 +2,7 @@
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, expect, it, vi } from 'vitest';
 import { getChanges } from '@/mcp-server/tools/definitions/get-changes.tool.js';
+import { mergeProvisionReferences } from '@/services/senado/provision-refs.js';
 
 const title = 'Lei nº 13.709 de 14/08/2018';
 const permanent = 'Declaração de Alteração Permanente';
@@ -23,6 +24,45 @@ function ref(id: string, name: string, action: string, note?: string, kind = per
 }
 
 afterEach(() => vi.unstubAllGlobals());
+
+it.each([
+  [
+    'Medida Provisória nº 2.226 de 04/09/2001',
+    [
+      ['2.226-0 de 04/09/2001', true],
+      ['2.226-1 de 04/09/2001', false],
+      ['2.226-0 de 03/09/2001', false],
+      ['2.220-0 de 04/09/2001', false],
+    ],
+  ],
+  [
+    'Medida Provisória nº 2.226-1 de 04/09/2001',
+    [
+      ['2226-1 de 04/09/2001', true],
+      ['2.226-0 de 04/09/2001', false],
+      ['2.226 de 04/09/2001', false],
+    ],
+  ],
+] as const)('matches only the equivalent MP identity for %s', (normName, qualifiers) => {
+  const references = qualifiers.map(([qualifier], i) => ({
+    provision_id: String(i),
+    dispositivo: `Art. 2, caput [Medida Provisória nº ${qualifier}]`,
+    act_id: '17728053',
+    act_name: 'Lei nº 13.467 de 13/07/2017',
+    action: 'Revogação',
+  }));
+  const [relation] = mergeProvisionReferences([], references, normName);
+  expect(relation?.items).toEqual(
+    references.map(({ dispositivo }, i) =>
+      qualifiers[i]?.[1]
+        ? { dispositivo: 'Art. 2, caput', source_address: dispositivo, action: 'Revogação' }
+        : { dispositivo, action: 'Revogação' },
+    ),
+  );
+  expect(mergeProvisionReferences([], [...references, ...references], normName)).toEqual([
+    relation,
+  ]);
+});
 
 it('adds missing provisions and reference-only acts once, preserving raw labels and known dates on both surfaces', async () => {
   const fixture = {

@@ -1,6 +1,6 @@
 /** src/services/text/parse-text.ts — Convert official print HTML into ordered legal text blocks. */
 
-import { type CheerioAPI, load } from 'cheerio';
+import { type Cheerio, type CheerioAPI, load } from 'cheerio';
 import {
   articleNumberPattern,
   formatProvision,
@@ -12,7 +12,9 @@ import {
 export interface TextBlock {
   heading?: { label: string; level: number };
   markdown: string;
+  noteOnly?: true;
   provision?: ProvisionAddress;
+  signOff?: true;
   superseded?: true;
 }
 
@@ -45,10 +47,19 @@ const headings: [number, RegExp][] = [
   [5, /^(?:subse[cç][aã]o|subsection|sous-section)\s+(?:[IVXLCDM]+|\d+|[uú]nica|unique)\b/i],
 ];
 const articleLabel = new RegExp(
-  String.raw`^(art(?:igo|icle)?\.?\s*${articleNumberPattern}(?:\s*[º°])?(?:[-‑–][A-Z]+\b)?)(?=\s|[.:-]|$)`,
+  String.raw`^(art(?:igo|icle)?\.?\s*${articleNumberPattern}(?:\s*[º°o])?(?:[-‑–][A-Z]+\b)?)(?=\s|[.:-]|$)`,
   'i',
 );
 const quoteBlock = /^(?:p|div|li|h[1-6])$/;
+const signOff =
+  /^[\p{L}][\p{L}.'’ -]*, \d{1,2}[º°o]? de \p{L}+ de \d{4}[;,] \d+[º°o]? da independência e \d+[º°o]? da república\b/iu;
+
+function isCentered(element: Cheerio<Element>): boolean {
+  return (
+    /text-align\s*:\s*center/i.test(element.attr('style') ?? '') ||
+    element.attr('align')?.toLowerCase() === 'center'
+  );
+}
 
 function compact(value: string): string {
   return value
@@ -139,7 +150,7 @@ function label(value: string): string | undefined {
   if (/^(?:par[aá]grafo [uú]nico|sole paragraph|paragraphe unique)\b/i.test(value))
     return 'Parágrafo único';
   const paragraph =
-    /^(?:§\s*|(?:paragraph(?:e)?|par[aá]grafo)\s+)(\d+(?:[º°])?(?:[-‑–][A-Z]+\b)?)(?=\s|[.:-]|$)/i.exec(
+    /^(?:§\s*|(?:paragraph(?:e)?|par[aá]grafo)\s+)(\d+(?:[º°o])?(?:[-‑–][A-Z]+\b)?)(?=\s|[.:-]|$)/i.exec(
       value,
     );
   if (paragraph) return `§ ${paragraph[1]}`;
@@ -189,7 +200,7 @@ export function parseText($: CheerioAPI, url: string, historical: boolean): Pars
   const blocks: TextBlock[] = [];
   const notices: string[] = [];
   let scope: string | undefined;
-  let path: ProvisionComponent[] = [];
+  let path: { component: ProvisionComponent; superseded: boolean }[] = [];
   const order = ['article', 'paragraph', 'inciso', 'alinea', 'item'];
 
   function add(
@@ -200,7 +211,9 @@ export function parseText($: CheerioAPI, url: string, historical: boolean): Pars
     role: string,
     centered = false,
   ) {
-    if (!markdown.trim()) return;
+    const activeLabel = label(active);
+    const struckLabel = activeLabel ? undefined : label(raw);
+    if (!markdown.trim() && !struckLabel) return;
     const previous = blocks.at(-1);
     if (/(?:este texto n[aã]o substitui|n[aã]o substitui o publicado)/i.test(active))
       notices.push(active);
@@ -214,8 +227,7 @@ export function parseText($: CheerioAPI, url: string, historical: boolean): Pars
     const item: TextBlock = {
       markdown: markdown.trim().replace(/^(\d+)([.)])(?=\s)/, '$1\\$2'),
     };
-    const activeLabel = label(active);
-    const printed = activeLabel ?? (historical ? label(raw) : undefined);
+    const printed = activeLabel ?? struckLabel;
     let component: ProvisionComponent | undefined;
     if (printed) {
       component = /^art/i.test(printed)
@@ -245,11 +257,27 @@ export function parseText($: CheerioAPI, url: string, historical: boolean): Pars
     }
     if (component && (component.kind === 'article' || path.length)) {
       const level = order.indexOf(component.kind);
-      const next = [...path.filter((part) => order.indexOf(part.kind) < level), component];
-      if (!activeLabel) item.superseded = true;
-      else path = next;
-      item.provision = formatProvision(next, scope);
+      const parents = path.filter((part) => order.indexOf(part.component.kind) < level);
+      const superseded = struckLabel !== undefined || parents.some((part) => part.superseded);
+      path = [...parents, { component, superseded }];
+      if (superseded) item.superseded = true;
+      if (struckLabel) {
+        if (!historical && /^\(.*\)\.?$/u.test(active)) {
+          item.noteOnly = true;
+          item.markdown = `${struckLabel}. ${item.markdown}`;
+        }
+      } else if (activeLabel) {
+        const labelText = active.replace(/^§\s*/u, '§ ');
+        const wording = labelText.slice(activeLabel.length).replace(/^[\s.:–—-]+/u, '');
+        if (/^\(revogad[oa]\b[^()]*\)\.?$/iu.test(wording)) item.noteOnly = true;
+      }
+      item.provision = formatProvision(
+        path.map((part) => part.component),
+        scope,
+      );
     }
+    if (signOff.test(active)) item.signOff = true;
+    if (!item.markdown && !item.provision) return;
     blocks.push(item);
   }
 
@@ -266,6 +294,25 @@ export function parseText($: CheerioAPI, url: string, historical: boolean): Pars
       return;
     }
     if (node.name === 'blockquote') {
+      const children = element.children();
+      const first = children.first();
+      const opening = compact(first.clone().find('br').replaceWith(' ').end().text());
+      const previous = element.prev();
+      const heading =
+        isCentered(first) &&
+        (adct.test(opening) || headings.some(([, pattern]) => pattern.test(opening)));
+      const articleGroup =
+        isCentered(previous) &&
+        !label(compact(previous.text())) &&
+        articleLabel.test(opening) &&
+        children
+          .slice(1)
+          .toArray()
+          .some((child) => /^§\s*\d/u.test(compact($(child).text())));
+      if (heading || articleGroup) {
+        node.children.forEach(visit);
+        return;
+      }
       add(render($, node, url, historical), '', '', false, '');
       return;
     }
@@ -274,16 +321,13 @@ export function parseText($: CheerioAPI, url: string, historical: boolean): Pars
     const raw = compact(current.text());
     current.find(strike).remove();
     const active = element.is(strike) ? '' : compact(current.text());
-    const centered =
-      /text-align\s*:\s*center/i.test(element.attr('style') ?? '') ||
-      element.attr('align')?.toLowerCase() === 'center';
     add(
       render($, node, url, historical),
       raw,
       active,
       /^h[1-6]$/.test(node.name),
       element.attr('class') ?? '',
-      centered,
+      isCentered(element),
     );
   }
 

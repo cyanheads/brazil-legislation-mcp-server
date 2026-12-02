@@ -799,6 +799,12 @@ it('serves the original publication when consolidation is unavailable and retain
     'markdown',
     expect.stringContaining('Esta Lei dispõe sobre dados pessoais.'),
   );
+  expect(output).toHaveProperty('acts_after_source.acts.0.provisions.0', {
+    address: 'Art. 26, § 1º, II',
+    dispositivo: 'Art. 26, § 1, Inciso 2',
+    action: 'Alteração',
+    note: 'Redação provisória',
+  });
   expect(fetchMock.mock.calls.map(([url]) => url.href)).toEqual([
     `${api}${id}.json`,
     planaltoUrl,
@@ -892,7 +898,13 @@ it('follows outline section IDs and preserves article requests beyond the select
     success(
       await runToolContract(tools.getText, {
         ...input,
-        articles: [address, 'Art. 99', ...Array.from({ length: 8 }, () => address), 'Art. 1º'],
+        articles: [
+          address,
+          'Art. 99',
+          'invalid',
+          ...Array.from({ length: 7 }, () => address),
+          'Art. 1º',
+        ],
       }),
       { kind: 'selected', remaining_articles: ['Art. 1º'] },
     ),
@@ -903,8 +915,241 @@ it('follows outline section IDs and preserves article requests beyond the select
     status: 'found',
     address,
     markdown: expect.stringContaining('O inciso nesta seção.'),
+    later_changes: [
+      {
+        id: '30762959',
+        name: 'Medida Provisória nº 869 de 27/12/2018',
+        date: '2018-12-27',
+        address,
+        action: 'Alteração',
+      },
+    ],
   });
-  expect(selection.selections?.[1]).toMatchObject({ input: 'Art. 99', status: 'not_found' });
+  expect(selection.selections?.[1]).toMatchObject({
+    input: 'Art. 99',
+    status: 'not_found',
+    later_changes: [],
+  });
+  expect(selection.selections?.[2]).toMatchObject({
+    input: 'invalid',
+    status: 'not_found',
+    reason: 'The provision address was not recognized.',
+  });
+  expect(selection.selections?.[2]).not.toHaveProperty('later_changes');
+  expect(selected.selections?.[0]).not.toHaveProperty('later_changes');
+  failure(
+    await runToolContract(tools.getText, { norm: id, articles: [] }),
+    JsonRpcErrorCode.InvalidParams,
+    'articles',
+  );
+});
+
+it('matches later wording evidence within the resolved constitutional scope', async () => {
+  const article = 'Art. 7º';
+  const effect = (dispositivo: string) => ({ dispositivo, comentario: 'Alteração' });
+  network({
+    [`${api}${id}.json`]: () =>
+      detail({
+        ...norm(),
+        vides: {
+          vide: {
+            ...later,
+            itens: {
+              item: [
+                effect('CF, Art. 7, Caput, Inciso 1'),
+                effect('ADCT, Art. 7, § 1º'),
+                effect('ADCT, Art. 7, § 3º'),
+                effect('ADCT, Art. 7'),
+                effect('Redação sem endereço'),
+              ],
+            },
+          },
+        },
+      }),
+    [publicationUrl]: () =>
+      new Response(`<html xmlns:o="urn:schemas-microsoft-com:office:office"><body>
+      <p>Art. 7º Texto principal.</p>
+      <p>ATO DAS DISPOSIÇÕES CONSTITUCIONAIS TRANSITÓRIAS</p>
+      <p>Art. 7º Texto transitório.</p><p>§ 1º Disposição.</p>
+    </body></html>`),
+  });
+  const output = tools.getText.output.parse(
+    success(
+      await runToolContract(tools.getText, {
+        norm: id,
+        version: 'as_published',
+        articles: [article, 'CF, Art. 7', 'ADCT, Art. 7, § 1', 'Art. 7, § 2'],
+      }),
+      { kind: 'selected' },
+    ),
+  );
+  expect(output.selections?.[0]).toMatchObject({
+    status: 'ambiguous',
+    candidates: ['CF, Art. 7º', 'ADCT, Art. 7º'],
+  });
+  expect(output.selections?.[0]).not.toHaveProperty('later_changes');
+  expect(output.selections?.[1]?.later_changes).toEqual([
+    {
+      id: later.codnormaposterior,
+      name: later.nomeNormaPosterior,
+      date: '2018-12-27',
+      action: 'Alteração',
+      address: 'CF, Art. 7º, I',
+    },
+  ]);
+  expect(output.selections?.[2]?.later_changes).toEqual([
+    {
+      id: later.codnormaposterior,
+      name: later.nomeNormaPosterior,
+      date: '2018-12-27',
+      action: 'Alteração',
+      address: 'ADCT, Art. 7º, § 1º',
+    },
+    {
+      id: later.codnormaposterior,
+      name: later.nomeNormaPosterior,
+      date: '2018-12-27',
+      action: 'Alteração',
+      address: 'ADCT, Art. 7º',
+      scope: 'enclosing',
+    },
+  ]);
+  expect(output.selections?.[3]).toMatchObject({ status: 'not_found' });
+  expect(output.selections?.[3]).not.toHaveProperty('later_changes');
+  expect(output.acts_after_source?.acts?.[0]?.provisions).toContainEqual({
+    dispositivo: 'Redação sem endereço',
+    action: 'Alteração',
+  });
+});
+
+it.each([
+  [
+    'CON',
+    '<p>Art. 10. Principal.</p><h1>ATO DAS DISPOSIÇÕES CONSTITUCIONAIS TRANSITÓRIAS</h1><p>Art. 10. ADCT.</p>',
+    'CF, Art. 10, § 8º',
+    'Texto principal, Art. 10, § 8º',
+    'ADCT, Art. 10, § 8º',
+  ],
+  ['ADCT', '<p>Art. 10. ADCT.</p>', 'ADCT, Art. 10, § 8º', 'Art. 10, § 8º', 'CF, Art. 10, § 8º'],
+] as const)(
+  'resolves dated revocations in the %s namespace',
+  async (type, body, item, selector, otherScope) => {
+    network({
+      [`${api}${id}.json`]: () =>
+        detail({
+          ...norm(),
+          identificacao: { ...identity, tipo: type },
+          publicacoes: {
+            publicacao: {
+              ...norm().publicacoes.publicacao,
+              tipo: 'ATMVA',
+              dispositivo: 'Compilação Monovigente',
+              dataAtualizacao: '2021-01-01T00:00:00Z',
+            },
+          },
+          vides: {
+            vide: { ...later, itens: { item: { dispositivo: item, comentario: 'Revogação' } } },
+          },
+        }),
+      [publicationUrl]: () =>
+        new Response(
+          `<html xmlns:o="urn:schemas-microsoft-com:office:office"><body>${body}</body></html>`,
+        ),
+    });
+    const output = tools.getText.output.parse(
+      success(
+        await runToolContract(tools.getText, {
+          norm: id,
+          articles: ['Art. 10, § 8º', selector, otherScope],
+        }),
+        {
+          kind: 'selected',
+          selections: [
+            { status: type === 'CON' ? 'not_found' : 'revoked' },
+            { status: 'revoked', revoking_act: { id: later.codnormaposterior }, later_changes: [] },
+            { status: 'not_found' },
+          ],
+        },
+      ),
+    );
+    if (type === 'CON') expect(output.selections?.[0]).not.toHaveProperty('later_changes');
+  },
+);
+
+it('returns dated revocation with the linked publisher note in both response surfaces', async () => {
+  network({
+    [`${api}${id}.json`]: () =>
+      detail({
+        ...norm(),
+        vides: {
+          vide: {
+            ...later,
+            itens: { item: { dispositivo: 'Art. 55-B, caput', comentario: 'Revogação' } },
+          },
+        },
+      }),
+    [planaltoUrl]: () =>
+      new Response(
+        '<meta charset="utf-8"><p>LEI Nº 13.709, DE 14 DE AGOSTO DE 2018</p><p>Art. 55. (VETADO).</p><p><strike>Art. 55-B. Antigo.</strike> <a href="/act.htm">(Revogado pela Lei X)</a></p>',
+        { headers: { 'Last-Modified': 'Sat, 01 Jan 2022 12:00:00 GMT' } },
+      ),
+  });
+  success(await runToolContract(tools.getText, { norm: id, articles: ['Art. 55', 'Art. 55-B'] }), {
+    kind: 'selected',
+    selections: [
+      { status: 'found', markdown: 'Art. 55. (VETADO).' },
+      {
+        status: 'revoked',
+        revoking_act: { id: later.codnormaposterior },
+        markdown: 'Art. 55-B. [(Revogado pela Lei X)](<https://www.planalto.gov.br/act.htm>)',
+        later_changes: [],
+      },
+    ],
+  });
+});
+
+it('requires both an annotation-only provision and dated corroboration for a printed revocation', async () => {
+  network({
+    [`${api}${id}.json`]: () =>
+      detail({
+        ...norm(),
+        vides: {
+          vide: {
+            ...later,
+            itens: {
+              item: ['Art. 2º', 'Art. 3º', 'Art. 4º, caput'].map((dispositivo) => ({
+                dispositivo,
+                comentario: 'Revogação',
+              })),
+            },
+          },
+        },
+      }),
+    [planaltoUrl]: () =>
+      new Response(
+        `<meta charset="utf-8"><p>LEI Nº 13.709, DE 14 DE AGOSTO DE 2018</p>
+      <p>Art. 2<sup>o</sup> <a href="/act.htm">(Revogado pela Lei X)</a></p>
+      <p>Art. 3º Mantém a regra (Revogado no dispositivo referido).</p>
+      <p>Art. 4º (Revogado pela Lei X)</p><p>§ 1º Conteúdo ativo.</p>
+      <p>Art. 5º (Revogado pela Lei X)</p>`,
+        { headers: { 'Last-Modified': 'Sat, 01 Jan 2022 12:00:00 GMT' } },
+      ),
+  });
+  success(
+    await runToolContract(tools.getText, {
+      norm: id,
+      articles: ['Art. 2º', 'Art. 3º', 'Art. 4º', 'Art. 4º, caput', 'Art. 5º'],
+    }),
+    {
+      selections: [
+        { status: 'revoked', markdown: expect.stringContaining('(Revogado pela Lei X)') },
+        { status: 'found', markdown: 'Art. 3º Mantém a regra (Revogado no dispositivo referido).' },
+        { status: 'found', markdown: expect.stringContaining('§ 1º Conteúdo ativo.') },
+        { status: 'revoked', markdown: 'Art. 4º (Revogado pela Lei X)' },
+        { status: 'found', markdown: 'Art. 5º (Revogado pela Lei X)' },
+      ],
+    },
+  );
 });
 
 it('groups nested provisions by affected act in both directions and continues to a second page', async () => {

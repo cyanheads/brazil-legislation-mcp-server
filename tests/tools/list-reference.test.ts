@@ -65,6 +65,8 @@ it.each([
   ['actions', '17696482', { label: 'Veto de Parte do Texto', code: '17696482' }],
   ['relations', 'alteraÇÃo provisória', { label: 'Declaração de Alteração Provisória' }],
   ['actions', 'REVOGACAO', { label: 'Revogação', changes_text: true }],
+  ['actions', '120', { label: 'Supressão', changes_text: true }],
+  ['actions', '197', { label: 'Revigoração de Parte do Texto', changes_text: true }],
 ] as const)('filters %s using %s without changing row data', async (topic, query, row) => {
   const result = await call({ topic, query });
   expect(result.rows).toEqual(expect.arrayContaining([expect.objectContaining(row)]));

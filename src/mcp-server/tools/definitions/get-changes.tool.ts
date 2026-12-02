@@ -86,7 +86,17 @@ const act = z
               .string()
               .describe('Original Portuguese provision address as recorded by Senado.'),
             action: z.string().describe('Exact Portuguese item action label.'),
-            changes_text: z.boolean().describe('Whether the recorded action changes wording.'),
+            changes_text: z
+              .boolean()
+              .describe(
+                'Whether the recorded action is evidence of a text change or loss of force.',
+              ),
+            scope: z
+              .literal('enclosing')
+              .optional()
+              .describe(
+                'The item is recorded on an enclosing provision and may be relevant to the selection. Its placement alone establishes no change to the selection.',
+              ),
             note: z
               .string()
               .optional()

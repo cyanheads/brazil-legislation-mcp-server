@@ -1,8 +1,16 @@
 /** @file src/services/senado/norm-record.ts — Normalization of the list and detail envelopes. */
 import { z } from 'zod';
-import { collection, dateSigned, decode, digits, nonblank, optional } from './decode.js';
+import {
+  collection,
+  dateSigned,
+  decode,
+  digits,
+  nonblank,
+  normalizeNumber,
+  optional,
+} from './decode.js';
 import { disps, edivs, normalizePublication, publications, vides } from './norm-metadata.js';
-import { mergeProvisionReferences } from './provision-refs.js';
+import { mergeProvisionReferences, normalizeOutgoingProvisions } from './provision-refs.js';
 import { invalidResponse } from './request.js';
 import type { NormRecord, NormSummary } from './types.js';
 
@@ -18,10 +26,6 @@ const identity = z.object({
   anoassinatura: optional(z.string().regex(/^\d{4}$/u)),
   apelido: optional(nonblank),
 });
-
-export function normalizeNumber(number: string): string {
-  return number.replaceAll('.', '').replace(/^0+(?=\d)/u, '');
-}
 
 function normalizeNicknames(source: string | undefined, normKey: string): string[] {
   const parts = source?.split(',').map((part) => part.trim()) ?? [];
@@ -122,7 +126,7 @@ export function decodeDetail(json: unknown, observedAt: string): NormRecord[] {
         ),
         relations: [
           ...mergeProvisionReferences(row.vides, row.disps, row.identificacao.normaNome),
-          ...row.edivs,
+          ...row.edivs.map(normalizeOutgoingProvisions),
         ],
         provision_references: row.disps,
         observed_at: observedAt,

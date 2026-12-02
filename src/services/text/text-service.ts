@@ -3,7 +3,12 @@
 import { createHash } from 'node:crypto';
 import { invalidParams, McpError } from '@cyanheads/mcp-ts-core/errors';
 import { z } from 'zod';
-import { changesAfter, revokingAct } from '../../domain/changes/change-graph.js';
+import {
+  changesAfter,
+  provisionRelation,
+  provisionScope,
+  revokingAct,
+} from '../../domain/changes/change-graph.js';
 import {
   formatProvision,
   type ProvisionAddress,
@@ -88,17 +93,34 @@ type Alternative = Pick<
   language: Language;
 };
 type Selection =
-  | { input: string; status: 'found'; markdown: string; address?: string }
+  | ({ input: string; status: 'found'; markdown: string; address?: string } & SelectionEvidence)
   | { input: string; status: 'found'; same_as_selection: number }
-  | {
+  | ({
       input: string;
       status: 'revoked';
       address: string;
+      markdown?: string;
       revoking_act: NonNullable<ReturnType<typeof revokingAct>>;
       reason: string;
-    }
-  | { input: string; status: 'not_found'; reason: string }
+    } & SelectionEvidence)
+  | ({ input: string; status: 'not_found'; reason: string } & SelectionEvidence)
   | { input: string; status: 'ambiguous'; candidates: string[] };
+
+interface DatedAct {
+  date: string;
+  id: string;
+  name: string;
+}
+
+interface LaterChange extends DatedAct {
+  action: string;
+  address: string;
+  scope?: 'enclosing';
+}
+
+interface SelectionEvidence {
+  later_changes?: LaterChange[];
+}
 
 interface Section {
   articles?: { first: string; last: string };
@@ -111,7 +133,7 @@ type Base = { requested_version: Version; requested_language: Language; notices:
 type Served = Base &
   Omit<TextSource, 'parsed'> & {
     acts_after_source:
-      | { status: 'known'; acts: ReturnType<typeof changesAfter> }
+      | { status: 'known'; acts: ReturnType<typeof datedChanges>['acts'] }
       | { status: 'unknown'; reason: string };
   };
 export type TextResult =
@@ -249,7 +271,7 @@ async function findText(
 }
 
 function render(blocks: TextBlock[]): string {
-  return blocks.map((block) => block.markdown).join('\n\n');
+  return blocks.flatMap((block) => (block.markdown ? [block.markdown] : [])).join('\n\n');
 }
 
 function outline(source: Omit<TextSource, 'parsed'>, blocks: TextBlock[]) {
@@ -314,18 +336,24 @@ function outline(source: Omit<TextSource, 'parsed'>, blocks: TextBlock[]) {
   }));
 }
 
-function isMainScope(scope: string | undefined) {
-  return scope === 'CF' || scope === 'TEXTO PRINCIPAL';
-}
-
-function selectArticle(record: NormRecord, input: string, source: TextSource): Selection {
+function selectArticle(
+  record: NormRecord,
+  input: string,
+  source: TextSource,
+  historical: boolean,
+  placed: ReturnType<typeof datedChanges>['placed'] | undefined,
+): Selection {
   const wanted = parseProvision(input);
   if (!wanted)
     return { input, status: 'not_found', reason: 'The provision address was not recognized.' };
-  const main = isMainScope(wanted.scope);
+  const standaloneAdct = record.type === 'ADCT';
   const components = wanted.components.filter((part) => part.kind !== 'caput');
   const sameAddress = (actual: ProvisionAddress) => {
-    if (main ? actual.scope : wanted.scope && wanted.scope !== actual.scope) return false;
+    if (
+      wanted.scope &&
+      provisionScope(wanted.scope, standaloneAdct) !== provisionScope(actual.scope, standaloneAdct)
+    )
+      return false;
     return (
       components.length === actual.components.length &&
       components.every(
@@ -336,40 +364,30 @@ function selectArticle(record: NormRecord, input: string, source: TextSource): S
   };
   const blocks = source.parsed.blocks;
   const printed = blocks.flatMap((block, index) =>
-    block.provision && sameAddress(block.provision)
-      ? [{ index, address: block.provision, superseded: block.superseded }]
+    block.provision &&
+    block.markdown &&
+    (historical || !block.superseded || block.noteOnly) &&
+    sameAddress(block.provision)
+      ? [
+          {
+            index,
+            address: block.provision,
+            markdown: block.markdown,
+            superseded: block.superseded,
+            noteOnly: block.noteOnly,
+          },
+        ]
       : [],
   );
-  const active = printed.filter((block) => !block.superseded);
-  const matches = active.length ? active : printed;
+  const visible = printed.filter((block) => !block.superseded);
+  const active = visible.filter((block) => !block.noteOnly);
+  const matches = active.length ? active : visible.length ? visible : printed;
   const match = matches[0];
-  if (!match) {
-    const address = main ? formatProvision(wanted.components).address : wanted.address;
-    const evidence =
-      source.served_version === 'consolidated' &&
-      source.served_language === 'pt' &&
-      source.source_date
-        ? revokingAct(record, address, source.source_date)
-        : undefined;
-    if (evidence)
-      return {
-        input,
-        status: 'revoked',
-        address: wanted.address,
-        revoking_act: evidence,
-        reason: 'Senado records an explicit revocation before or on the source date.',
-      };
-    return {
-      input,
-      status: 'not_found',
-      reason: 'No matching provision appears in the served text.',
-    };
-  }
   const caput = wanted.components.at(-1)?.kind === 'caput';
   const mainScope = matches.some((item) => item.address.scope === 'ADCT')
     ? 'CF'
     : 'Texto principal';
-  const scopes = new Set(matches.map((item) => item.address.scope));
+  const scopes = new Set(matches.map((item) => provisionScope(item.address.scope, standaloneAdct)));
   if (scopes.size > 1) {
     const candidates = [
       ...new Set(
@@ -381,6 +399,60 @@ function selectArticle(record: NormRecord, input: string, source: TextSource): S
     ];
     return { input, status: 'ambiguous', candidates };
   }
+  const scoped = selectionScope(wanted, match?.address, blocks, standaloneAdct);
+  const laterChanges: SelectionEvidence =
+    placed && scoped && scoped.components[0]?.kind === 'article'
+      ? {
+          later_changes: placed.flatMap((row) => {
+            const relation = provisionRelation(
+              scoped,
+              row.provision,
+              row.dispositivo,
+              standaloneAdct,
+            );
+            return relation
+              ? [
+                  {
+                    ...row.act,
+                    address: row.provision.address,
+                    action: row.action,
+                    ...(relation === 'enclosing' && { scope: relation }),
+                  },
+                ]
+              : [];
+          }),
+        }
+      : {};
+  if (
+    !match ||
+    (match.noteOnly &&
+      (caput || !hasActiveDescendant(blocks, match.index, match.address.components.length)))
+  ) {
+    const evidence =
+      source.served_version === 'consolidated' &&
+      source.served_language === 'pt' &&
+      source.source_date &&
+      scoped
+        ? revokingAct(record, scoped.address, source.source_date)
+        : undefined;
+    if (evidence)
+      return {
+        input,
+        status: 'revoked',
+        address: match ? selectedAddress(wanted, match.address) : wanted.address,
+        revoking_act: evidence,
+        reason: 'Senado records an explicit revocation before or on the source date.',
+        ...(match && { markdown: match.markdown }),
+        ...laterChanges,
+      };
+    if (!match)
+      return {
+        input,
+        status: 'not_found',
+        reason: 'No matching provision appears in the served text.',
+        ...laterChanges,
+      };
+  }
   const annex = wanted.components[0]?.kind === 'annex';
   const level = match.address.components.length;
   const annexLevel = blocks[match.index]?.heading?.level ?? 0;
@@ -389,7 +461,8 @@ function selectArticle(record: NormRecord, input: string, source: TextSource): S
       let start = index;
       while (start > 0) {
         const before = blocks[start - 1];
-        if (!before?.superseded || before.provision?.key !== match.address.key) break;
+        if (!historical || !before?.superseded || before.provision?.key !== match.address.key)
+          break;
         start--;
       }
       let end = index + 1;
@@ -400,20 +473,89 @@ function selectArticle(record: NormRecord, input: string, source: TextSource): S
         if (
           annex
             ? next.heading && next.heading.level <= annexLevel
-            : next.heading && next.heading.level < 6
+            : next.signOff || (next.heading && next.heading.level < 6)
         )
           break;
         if (!annex && next.provision && (caput || next.provision.components.length <= level)) break;
       }
-      return render(blocks.slice(start, end));
+      const range = blocks.slice(start, end);
+      return render(
+        annex || historical
+          ? range
+          : range.filter((block) => !block.superseded || (match.noteOnly && block.noteOnly)),
+      );
     })
     .join('\n\n');
   return {
     input,
     status: 'found',
     markdown: text,
-    address: caput ? wanted.address : match.address.address,
+    address: selectedAddress(wanted, match.address),
+    ...laterChanges,
   };
+}
+
+function hasActiveDescendant(blocks: TextBlock[], index: number, depth: number): boolean {
+  for (const block of blocks.values().drop(index + 1)) {
+    if (block.signOff || (block.heading && block.heading.level < 6)) return false;
+    if (!block.provision) continue;
+    if (block.provision.components.length <= depth) return false;
+    if (!block.superseded && !block.noteOnly) return true;
+  }
+  return false;
+}
+
+function selectedAddress(wanted: ProvisionAddress, printed: ProvisionAddress): string {
+  return wanted.components.at(-1)?.kind === 'caput'
+    ? formatProvision(wanted.components, wanted.scope ?? printed.scope).address
+    : printed.address;
+}
+
+function datedChanges(record: NormRecord, date: string) {
+  const placed: {
+    act: DatedAct;
+    provision: ProvisionAddress;
+    dispositivo: string;
+    action: string;
+  }[] = [];
+  const acts = changesAfter(record, date).map(({ provisions, date_basis, ...act }) => ({
+    ...act,
+    date_basis,
+    provisions: provisions.map(({ dispositivo, source_address, action, note }) => {
+      const provision = parseProvision(dispositivo);
+      if (provision) placed.push({ act, provision, dispositivo, action });
+      return {
+        dispositivo: source_address ?? dispositivo,
+        action,
+        ...(note !== undefined && { note }),
+        ...(provision && { address: provision.address }),
+      };
+    }),
+  }));
+  return { acts, placed };
+}
+
+function selectionScope(
+  wanted: ProvisionAddress,
+  printed: ProvisionAddress | undefined,
+  blocks: TextBlock[],
+  standaloneAdct: boolean,
+): ProvisionAddress | undefined {
+  if (wanted.scope) return wanted;
+  if (printed) return formatProvision(wanted.components, printed.scope);
+  const article = wanted.components[0]?.value;
+  const scopes = new Set<string | undefined>();
+  const articleScopes = new Set<string | undefined>();
+  for (const block of blocks) {
+    const provision = block.provision;
+    if (provision?.components[0]?.kind !== 'article') continue;
+    const scope = provisionScope(provision.scope, standaloneAdct);
+    scopes.add(scope);
+    if (provision.components[0].value === article) articleScopes.add(scope);
+  }
+  const possible = articleScopes.size ? articleScopes : scopes;
+  if (possible.size > 1) return undefined;
+  return formatProvision(wanted.components, possible.values().next().value);
 }
 
 /** Read official text and its dated amendment evidence, or return available publications when it cannot be served. */
@@ -458,28 +600,33 @@ export async function readText(
   if (input.include_superseded && source.source !== 'planalto')
     base.notices.push('Superseded markup is supported for Planalto pages.');
   base.notices.push('Recorded acts after the source date do not establish legal effectiveness.');
+  const changes = source.source_date && datedChanges(record, source.source_date);
   const served: Served = {
     ...base,
     ...source,
-    acts_after_source: source.source_date
-      ? { status: 'known', acts: changesAfter(record, source.source_date) }
+    acts_after_source: changes
+      ? { status: 'known', acts: changes.acts }
       : { status: 'unknown', reason: 'The served source does not report a comparable date.' },
   };
   if (input.articles) {
     const remaining = input.articles.slice(articleCount);
+    const historical = source.source === 'planalto' && input.include_superseded === true;
     return {
       ...served,
       kind: 'selected',
       selections: input.articles
         .slice(0, articleCount)
-        .map((value) => selectArticle(record, value, found)),
+        .map((value) =>
+          selectArticle(record, value, found, historical, changes ? changes.placed : undefined),
+        ),
       ...(remaining.length && { remaining_articles: remaining }),
     };
   }
-  const characters = parsed.blocks.reduce((sum, block) => sum + block.markdown.length + 2, -2);
+  const visible = parsed.blocks.filter((block) => block.markdown);
+  const characters = visible.reduce((sum, block) => sum + block.markdown.length + 2, -2);
   if (!input.sections && characters <= wholeCharacters)
-    return { ...served, kind: 'whole', markdown: render(parsed.blocks) };
-  const sections = outline(source, parsed.blocks);
+    return { ...served, kind: 'whole', markdown: render(visible) };
+  const sections = outline(source, visible);
   if (!input.sections) {
     served.notices.push(
       `Text exceeds ${wholeCharacters.toLocaleString('en-US')} characters. Pass section IDs or provision addresses to read selected text.`,
@@ -505,7 +652,7 @@ export async function readText(
       return {
         input,
         status: 'found',
-        markdown: render(parsed.blocks.slice(range.start, range.end)),
+        markdown: render(visible.slice(range.start, range.end)),
       };
     }),
   };

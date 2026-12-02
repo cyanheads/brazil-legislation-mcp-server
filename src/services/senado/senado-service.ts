@@ -1,10 +1,10 @@
 /** @file src/services/senado/senado-service.ts — Public Senado data and publication lookups. */
 import { invalidParams } from '@cyanheads/mcp-ts-core/errors';
 import { z } from 'zod';
-import { digits } from './decode.js';
+import { digits, normalizeNumber } from './decode.js';
 import { type MetadataOptions, metadataCache } from './metadata-cache.js';
 import { publicationUrl } from './norm-metadata.js';
-import { decodeDetail, decodeList, normalizeNumber } from './norm-record.js';
+import { decodeDetail, decodeList } from './norm-record.js';
 import { expandTypeFamily, typedRouteSigla } from './reference.js';
 import { invalidResponse, request } from './request.js';
 import type { DirectSelector, NormRecord, NormSummary, PublicationBody } from './types.js';

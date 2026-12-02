@@ -1,8 +1,8 @@
 /** @fileoverview Projects Senado relation edges into amendment history and dated text evidence. */
 import type { NormRecord, NormSummary, RawRelation } from '../../services/senado/types.js';
-import { type ProvisionAddress, parseProvision } from '../citations/provision.js';
+import { formatProvision, type ProvisionAddress, parseProvision } from '../citations/provision.js';
 
-/** Recorded item actions used to identify changes to wording. Interpretation and veto are distinct. */
+/** Recorded item actions used as evidence of text changes or loss of force. */
 export const textChangingActions = [
   'Alteração',
   'Acréscimo',
@@ -11,8 +11,33 @@ export const textChangingActions = [
   'Renumeração',
   'Encerramento de Vigência',
   'Declarado Não Recepcionado pela Constituição',
+  'Supressão',
+  'Revogação por consolidação',
+  'Revogação com ressalva',
+  'Alteração de Parte do Texto',
+  'Retificação com sentido de alteração',
+  'Retificação de Texto',
+  'Revigoração',
+  'Revigoração de Parte do Texto',
+  'Revigoração Temporária',
+  'Revigorado Temporariamente',
+  'Restauração de Texto',
+  'Restaura',
+  'Repristinação',
+  'Renomeado',
+  'Rótulo Renomeado',
+  'Reposicionada',
+  'Restauração de Numeração',
+  'Vigência Encerrada',
+  'Não Recepcionado pela Constituição',
+  'Parte de Texto Não Recepcionado pela Constituição',
+  'Parte do Texto Declarado Não Recepcionado pela Constituição',
 ] as const;
 const wording: ReadonlySet<string> = new Set(textChangingActions);
+const explicitRevocations: ReadonlySet<string> = new Set([
+  'Revogação',
+  'Revogação por consolidação',
+]);
 const order = new Intl.Collator('pt-BR', { numeric: true });
 
 const classes = [
@@ -88,20 +113,34 @@ export function changesAfter(record: NormRecord, date: string) {
 
 /** A same-day conflict or a later amendment prevents inferring that an absent provision was revoked. */
 export function revokingAct(record: NormRecord, address: string, date: string) {
-  const key = parseProvision(address)?.key;
-  if (!key) return;
+  const wanted = parseProvision(address);
+  if (!wanted) return;
+  const standaloneAdct = record.type === 'ADCT';
+  const key = formatProvision(wanted.components, provisionScope(wanted.scope, standaloneAdct)).key;
   const history = record.relations
     .flatMap((edge) => {
       const day = edge.date_published ?? edge.date_signed;
       if (edge.direction !== 'changed_by' || !day || day > date) return [];
       return edge.items
-        .filter((i) => wording.has(i.action) && parseProvision(i.dispositivo)?.key === key)
+        .filter((item) => {
+          if (!wording.has(item.action)) return false;
+          const actual = parseProvision(item.dispositivo);
+          if (!actual) return false;
+          const scope = provisionScope(actual.scope, standaloneAdct);
+          if (formatProvision(actual.components, scope).key === key) return true;
+          return (
+            !actual.caputOnly &&
+            actual.components.at(-1)?.kind === 'caput' &&
+            formatProvision(actual.components.slice(0, -1), scope).key === key
+          );
+        })
         .map((i) => ({ id: edge.act_id, name: edge.act_name, date: day, action: i.action }));
     })
     .sort((a, b) => b.date.localeCompare(a.date));
   const last = history[0];
   if (
-    last?.action !== 'Revogação' ||
+    !last ||
+    !explicitRevocations.has(last.action) ||
     history.some((i) => i.date === last.date && i.action !== last.action)
   )
     return;
@@ -118,6 +157,15 @@ export interface ChangeFilters {
   view: 'by_act' | 'by_article';
 }
 
+/** Map explicit main-text aliases and unqualified standalone ADCT addresses to their source scope. */
+export function provisionScope(
+  scope: string | undefined,
+  standaloneAdct: boolean,
+): string | undefined {
+  if (scope === 'CF' || scope === 'TEXTO PRINCIPAL') return undefined;
+  return scope ?? (standaloneAdct ? 'ADCT' : undefined);
+}
+
 function containsProvision(
   wanted: ProvisionAddress,
   actual: ProvisionAddress,
@@ -132,18 +180,45 @@ function containsProvision(
     actual.scope === wanted.address.toUpperCase()
   )
     return true;
-  const wantedScope = standaloneAdct && wanted.scope === 'ADCT' ? undefined : wanted.scope;
-  const actualScope = standaloneAdct && actual.scope === 'ADCT' ? undefined : actual.scope;
+  const wantedScope = provisionScope(wanted.scope, standaloneAdct);
+  const actualScope = provisionScope(actual.scope, standaloneAdct);
   return (
     wantedScope === actualScope &&
     wanted.components.every((part, index) => {
       const candidate = actual.components[index];
       if (!candidate) return false;
-      // The canonical parser omits caput before a child component.
-      if (part.kind === 'caput' && /\bcaput\b/iu.test(source)) return true;
+      // Senado can place an inciso under the article caput, which the canonical address omits.
+      if (
+        part.kind === 'caput' &&
+        index === 1 &&
+        candidate.kind !== 'paragraph' &&
+        /\bcaput\b/iu.test(source)
+      )
+        return true;
       return part.kind === candidate.kind && part.value === candidate.value;
     })
   );
+}
+
+/** Compare recorded placement with a selector within its norm and provision hierarchy. */
+export function provisionRelation(
+  wanted: ProvisionAddress,
+  actual: ProvisionAddress,
+  source: string,
+  standaloneAdct: boolean,
+): 'same' | 'descendant' | 'enclosing' | undefined {
+  if (containsProvision(wanted, actual, source, standaloneAdct)) {
+    return wanted.components.length === actual.components.length &&
+      wanted.components.at(-1)?.kind === actual.components.at(-1)?.kind
+      ? 'same'
+      : 'descendant';
+  }
+  if (
+    actual.components.at(-1)?.kind !== 'caput' &&
+    containsProvision(actual, wanted, wanted.address, standaloneAdct)
+  )
+    return 'enclosing';
+  return undefined;
 }
 
 /** Groups outgoing provisions under their actual target and scopes only placed incoming items. */
@@ -174,12 +249,20 @@ export function projectChanges(
         .filter((i) => !filters.actions?.length || filters.actions.includes(i.action))
         .flatMap((item) => {
           const address = parseProvision(item.dispositivo);
+          let scope: 'enclosing' | undefined;
           if (provision) {
             if (!address) {
               omittedUnplaced ||= includesClass;
               return [];
             }
-            if (!containsProvision(provision, address, item.dispositivo, standaloneAdct)) return [];
+            const relation = provisionRelation(
+              provision,
+              address,
+              item.dispositivo,
+              standaloneAdct,
+            );
+            if (!relation) return [];
+            if (relation === 'enclosing') scope = relation;
           }
           return [
             {
@@ -187,6 +270,7 @@ export function projectChanges(
               senado_address: item.source_address ?? item.dispositivo,
               action: item.action,
               changes_text: wording.has(item.action),
+              ...(scope && { scope }),
               ...(item.note && { note: item.note }),
             },
           ];

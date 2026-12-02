@@ -99,23 +99,31 @@ export const getText = tool('brlaw_get_text', {
                         dispositivo: z
                           .string()
                           .describe('Original Portuguese provision address as recorded by Senado.'),
+                        address: z
+                          .string()
+                          .optional()
+                          .describe('Normalized address when the placement can be parsed.'),
                         action: z.string().describe('Exact Portuguese action label.'),
                         note: z
                           .string()
                           .optional()
                           .describe('Portuguese note on the action when recorded.'),
                       })
-                      .describe('Recorded wording change to one provision.'),
+                      .describe(
+                        'Recorded change affecting a provision’s text, placement or force.',
+                      ),
                   )
-                  .describe('Wording changes recorded for this act.'),
+                  .describe('Provision-level actions recorded for this act.'),
               })
               .describe('One related act recorded after the served text date.'),
           )
           .optional()
-          .describe('Later wording changes when a source date can be compared.'),
+          .describe(
+            'Later recorded acts affecting text, placement or force when the edition is dated.',
+          ),
       })
       .optional()
-      .describe('Later recorded wording changes, or the reason comparison is unavailable.'),
+      .describe('Later recorded changes, or the reason comparison is unavailable.'),
     notices: z
       .array(z.string())
       .optional()
@@ -158,7 +166,7 @@ export const getText = tool('brlaw_get_text', {
               .string()
               .optional()
               .describe(
-                'Official text reformatted as Markdown for a found provision or first occurrence of a section.',
+                'Selected official text as Markdown, or a surviving publisher note for a revoked provision.',
               ),
             same_as_selection: z
               .int()
@@ -180,6 +188,25 @@ export const getText = tool('brlaw_get_text', {
               .optional()
               .describe(
                 'Recorded act explicitly revoking the provision before or on the source date.',
+              ),
+            later_changes: z
+              .array(
+                datedAct
+                  .extend({
+                    address: z.string().describe('Normalized address of the recorded change.'),
+                    action: z.string().describe('Exact Portuguese action label.'),
+                    scope: z
+                      .literal('enclosing')
+                      .optional()
+                      .describe(
+                        'The change is recorded on a provision that contains the selection.',
+                      ),
+                  })
+                  .describe('Later recorded action at this provision or a related address.'),
+              )
+              .optional()
+              .describe(
+                'Later recorded changes for a provision whose scope and source date are known.',
               ),
           })
           .describe('Outcome and evidence for one requested section or provision.'),

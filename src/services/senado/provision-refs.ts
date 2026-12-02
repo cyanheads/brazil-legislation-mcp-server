@@ -1,6 +1,7 @@
 /** @file src/services/senado/provision-refs.ts — Merges supplemental provision references into Senado relations. */
 import { parseProvision } from '../../domain/citations/provision.js';
 import { dateSigned } from './decode.js';
+import { datedMpTitleKey } from './mp-reissue.js';
 import type { ProvisionReference, RawRelation, RelationItem } from './types.js';
 
 function labelKey(value: string): string {
@@ -12,8 +13,10 @@ function edgeKey(id: string, kind: string): string {
 }
 
 function itemKey(item: RelationItem): string {
+  const parsed = parseProvision(item.dispositivo);
   return JSON.stringify([
-    parseProvision(item.dispositivo)?.key ?? labelKey(item.dispositivo),
+    parsed?.key ?? labelKey(item.dispositivo),
+    parsed?.caputOnly ?? false,
     labelKey(item.action),
   ]);
 }
@@ -27,21 +30,44 @@ function datedTitle(title: string): string | undefined {
   return undefined;
 }
 
-function referenceItem(reference: ProvisionReference, normName: string) {
-  const qualified = /^(.*?)\s+\[([^[\]]+)\]\s*$/u.exec(reference.dispositivo);
+function normalizeItem(item: RelationItem, normName: string, mpKey: string | undefined) {
+  const qualified = /^(.*?)\s+\[([^[\]]+)\]\s*$/u.exec(item.dispositivo);
   const address = qualified?.[1];
   const qualifier = qualified?.[2];
-  const dispositivo =
-    address && qualifier && labelKey(qualifier) === labelKey(normName)
-      ? address
-      : reference.dispositivo;
-  const combined = /^(.*?)\s+\(([^()]+)\)\s*$/u.exec(reference.action);
-  const item = {
-    dispositivo,
-    action: combined?.[1]?.trim() || reference.action,
-    ...(dispositivo !== reference.dispositivo && { source_address: reference.dispositivo }),
-    ...(reference.note && { note: reference.note }),
+  if (
+    address &&
+    qualifier &&
+    (labelKey(qualifier) === labelKey(normName) ||
+      (mpKey !== undefined && datedMpTitleKey(qualifier) === mpKey))
+  )
+    return {
+      ...item,
+      dispositivo: address,
+      source_address: item.source_address ?? item.dispositivo,
+    };
+  return { ...item };
+}
+
+/** Normalize outgoing provision labels against the related norm that owns them. */
+export function normalizeOutgoingProvisions(relation: RawRelation): RawRelation {
+  const mpKey = datedMpTitleKey(relation.act_name);
+  return {
+    ...relation,
+    items: relation.items.map((item) => normalizeItem(item, relation.act_name, mpKey)),
   };
+}
+
+function referenceItem(reference: ProvisionReference, normName: string, mpKey: string | undefined) {
+  const combined = /^(.*?)\s+\(([^()]+)\)\s*$/u.exec(reference.action);
+  const item = normalizeItem(
+    {
+      dispositivo: reference.dispositivo,
+      action: combined?.[1]?.trim() || reference.action,
+      ...(reference.note && { note: reference.note }),
+    },
+    normName,
+    mpKey,
+  );
   return { item, kind: combined?.[2]?.trim() || reference.action };
 }
 
@@ -51,7 +77,11 @@ export function mergeProvisionReferences(
   references: ProvisionReference[],
   normName: string,
 ): RawRelation[] {
-  const result = vides.map((edge) => ({ ...edge, items: edge.items.map((item) => ({ ...item })) }));
+  const mpKey = datedMpTitleKey(normName);
+  const result = vides.map((edge) => ({
+    ...edge,
+    items: edge.items.map((item) => normalizeItem(item, normName, mpKey)),
+  }));
   const indexed = new Map<string, { edge: RawRelation; items: Map<string, RelationItem> }>();
   for (const edge of result) {
     const key = edgeKey(edge.act_id, edge.kind);
@@ -60,7 +90,7 @@ export function mergeProvisionReferences(
     indexed.set(key, match);
   }
   for (const reference of references) {
-    const { kind, item } = referenceItem(reference, normName);
+    const { kind, item } = referenceItem(reference, normName, mpKey);
     const key = edgeKey(reference.act_id, kind);
     let match = indexed.get(key);
     if (!match) {

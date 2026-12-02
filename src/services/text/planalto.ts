@@ -4,6 +4,8 @@ import { Buffer } from 'node:buffer';
 import { MIMEType } from 'node:util';
 import { McpError } from '@cyanheads/mcp-ts-core/errors';
 import { loadBuffer } from 'cheerio';
+import { normalizeNumber } from '../senado/decode.js';
+import { mpReissue } from '../senado/mp-reissue.js';
 import { request } from '../senado/request.js';
 import type { NormRecord } from '../senado/types.js';
 import { parseText } from './parse-text.js';
@@ -59,7 +61,24 @@ function candidates(record: NormRecord): string[] {
   if (spec && year >= 2003) {
     return [`_ato${start}-${start + 3}/${year}/${spec[0]}/${spec[1]}${n}.htm`];
   }
-  if (type === 'LEI') return [`leis/${year}/l${n}compilada.htm`, `leis/l${n}.htm`];
+  const padded = n.padStart(4, '0');
+  if (type === 'DEC') {
+    const stem = year <= 2000 ? `decreto/d${padded}` : `decreto/${year}/d${n}`;
+    return [`${stem}compilado.htm`, `${stem}.htm`];
+  }
+  if (type === 'MPV') {
+    const reissue = mpReissue(record);
+    const file = reissue ? `${n}-${reissue}.htm` : `${n}.htm`;
+    return [`mpv/${file}`, `mpv/antigas_${year}/${file}`];
+  }
+  if (type === 'LEI') {
+    const paths = new Set([`leis/${year}/l${n}compilada.htm`]);
+    if (year === 2001) paths.add(`leis/leis_2001/l${n}.htm`);
+    if (year === 2002) paths.add(`leis/2002/l${n}.htm`);
+    paths.add(`leis/l${padded}.htm`);
+    paths.add(`leis/l${n}.htm`);
+    return [...paths];
+  }
   if (type === 'LCP') return [`leis/lcp/lcp${n}.htm`];
   if (type === 'DEL') return [`decreto-lei/del${n}.htm`];
   if (type === 'EMC') return [`constituicao/emendas/emc/emc${n}.htm`];
@@ -85,15 +104,18 @@ function validatesIdentity(record: NormRecord, epigraphs: string[]): boolean {
   }
   const monthName = months[Number(month) - 1];
   if (!monthName) return false;
+  const reissue = type === 'MPV' ? mpReissue(record) : undefined;
   const pattern = new RegExp(
-    `^${names}\\s+(?:n[º°o.]*\\s*)?([\\d.]+)\\s*,?\\s+de\\s+(1o|\\d{1,2}[º°]?)\\s+de\\s+${monthName}\\s+de\\s+${year}\\b`,
+    `^${names}\\s+(?:n[º°o.]*\\s*)?([\\d.]+)(?:[-‑–](\\d+))?\\s*,?\\s+de\\s+(1o|\\d{1,2}[º°]?)\\s+de\\s+${monthName}\\s+de\\s+${year}\\b`,
   );
   return epigraphs.some((value) => {
     const match = pattern.exec(fold(value));
     return (
       match !== null &&
-      match[1]?.replaceAll('.', '') === record.number &&
-      Number.parseInt(match[2] ?? '', 10) === Number(day)
+      match[1] !== undefined &&
+      normalizeNumber(match[1]) === record.number &&
+      (match[2] === undefined ? undefined : normalizeNumber(match[2])) === reissue &&
+      Number.parseInt(match[3] ?? '', 10) === Number(day)
     );
   });
 }
@@ -159,7 +181,11 @@ export async function readPlanalto(
         continue;
       }
       const parsed = parseText($, source.url, superseded);
-      if (!parsed.blocks.some((block) => block.provision?.components[0]?.kind === 'article')) {
+      if (
+        !parsed.blocks.some(
+          (block) => block.markdown && block.provision?.components[0]?.kind === 'article',
+        )
+      ) {
         notes.push(`Planalto candidate /${path} has no recognizable legal article structure.`);
         continue;
       }

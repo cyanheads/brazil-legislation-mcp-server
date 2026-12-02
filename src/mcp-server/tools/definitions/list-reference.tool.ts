@@ -73,7 +73,7 @@ export const listReference = tool('brlaw_list_reference', {
         actions: z.int().describe('Number of provision actions.'),
         text_changing_actions: z
           .array(z.string())
-          .describe('Portuguese action labels identifying wording changes.'),
+          .describe('Portuguese action labels used as evidence of text changes or loss of force.'),
         type_note: z.string().describe('How to distinguish codes with duplicate or absent siglas.'),
         citations: z.array(z.string()).describe('Examples of accepted Portuguese citations.'),
         urns: z.array(z.string()).describe('Examples of exact LexML URNs.'),
@@ -109,7 +109,9 @@ export const listReference = tool('brlaw_list_reference', {
             changes_text: z
               .boolean()
               .optional()
-              .describe('For actions, whether the action is evidence of a wording change.'),
+              .describe(
+                'For actions, whether the label is evidence of a text change or loss of force.',
+              ),
             version: publicationVersionSchema
               .optional()
               .describe('For publications, the kind of text the publication represents.'),

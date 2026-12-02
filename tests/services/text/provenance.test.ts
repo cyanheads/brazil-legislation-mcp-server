@@ -86,13 +86,18 @@ it.each([
   'keeps comparison unknown when %s has only a publication date',
   async (id, kind, description, language, source) => {
     fakePublications(id, kind, description);
-    const result = await getBothSurfaces({ norm: id, language, articles: ['Art. 2º'] });
+    const result = await getBothSurfaces({ norm: id, language, articles: ['Art. 2º', 'Art. 1º'] });
     expect(result).toMatchObject({
       kind: 'selected',
       source,
       acts_after_source: { status: 'unknown', reason: expect.any(String) },
-      selections: [{ input: 'Art. 2º', status: 'not_found' }],
+      selections: [
+        { input: 'Art. 2º', status: 'not_found' },
+        { input: 'Art. 1º', status: 'found' },
+      ],
     });
+    expect(result).not.toHaveProperty('selections.0.later_changes');
+    expect(result).not.toHaveProperty('selections.1.later_changes');
     expect(result).not.toHaveProperty('source_date');
     expect(result).not.toHaveProperty('source_date_basis');
   },
@@ -107,7 +112,9 @@ it('uses the recorded compilation timestamp as the comparison basis when availab
     source_date: '2021-01-01',
     source_date_basis: 'senado_publication_record',
     acts_after_source: { status: 'known', acts: [] },
-    selections: [{ input: 'Art. 2º', status: 'revoked', revoking_act: { id: '27' } }],
+    selections: [
+      { input: 'Art. 2º', status: 'revoked', revoking_act: { id: '27' }, later_changes: [] },
+    ],
   });
 });
 
