@@ -15,6 +15,14 @@ const api = new URL('https://legis.senado.leg.br/dadosabertos/legislacao/');
 const readList = metadataCache<NormSummary[]>();
 const readDetail = metadataCache<NormRecord[]>();
 
+/**
+ * Brazilian LexML URN work name, checked after lowercasing. `urn:lex:br:` names a federal authority
+ * and `urn:lex:br;` a state or municipality; `,` joins repeated components such as joint authorities.
+ * Expression (`@`), manifestation (`$`), partition (`~`), repetition (`+`) and reserved (`*`, `!`)
+ * separators are refused.
+ */
+export const lexUrnPattern = /^urn:lex:br[:;][\p{L}\p{N}.;_:,-]+$/u;
+const federalUrnSchema = z.string().startsWith('urn:lex:br:').regex(lexUrnPattern);
 const typeSchema = z.string().regex(/^[A-Za-z][A-Za-z\d-]*$/u);
 const numberSchema = z.string().regex(/^(?:\d+|\d{1,3}(?:\.\d{3})+)$/u);
 const yearSchema = z.number().int().min(1000).max(9999);
@@ -121,7 +129,7 @@ export async function detail(
     return readExact(new URL(`${id}.json`, api), signal, (row) => row.id === id, options);
   }
   if (selector.kind === 'urn') {
-    const urn = validate(z.string().regex(/^urn:lex:br:[^\s/?#]+$/u), selector.urn, 'LexML URN');
+    const urn = validate(federalUrnSchema, selector.urn, 'LexML URN');
     const url = new URL('urn.json', api);
     url.searchParams.set('urn', urn);
     return readExact(url, signal, (row) => row.urn === urn, options);

@@ -17,12 +17,16 @@ function link(href: string | undefined, label: string, base: URL): RecordLink[] 
   return ['http:', 'https:'].includes(url.protocol) ? [{ label, url: url.href }] : [];
 }
 
+/**
+ * LexML answers an unknown URN and one outside its vocabulary with HTTP 200 pages sharing this
+ * title. A malformed `<meta>` before it hides the title from HTML parsers, so it is read raw.
+ */
+const missTitle = /<title>[^<]*urn não encontrada/iu;
+
 /** The table can repeat one work in separate rows, each referring to a different provision. */
 function parseFicha(html: string, urn: string, url: URL, offset: number, limit: number) {
+  if (missTitle.test(html)) return { status: 'not_found' as const, urn, url: url.href };
   const $ = load(html);
-  if (/urn não encontrada/i.test($('body').text())) {
-    return { status: 'not_found' as const, urn, url: url.href };
-  }
   const fields = $('.list-group-item .row')
     .toArray()
     .flatMap((row) => {
@@ -35,8 +39,11 @@ function parseFicha(html: string, urn: string, url: URL, offset: number, limit: 
         .flatMap((a) => link($(a).attr('href'), $(a).text().trim(), url));
       return [{ label, value: value.text().trim(), links }];
     });
-  const identifier = fields.find((field) => field.label === 'Nome Uniforme')?.value;
-  if (identifier?.toLowerCase() !== urn.toLowerCase()) {
+  // A bill's ficha lists one uniform name per house; the requested URN must be among them.
+  const identified = fields.some(
+    (field) => field.label === 'Nome Uniforme' && field.value.toLowerCase() === urn.toLowerCase(),
+  );
+  if (!identified) {
     return {
       status: 'unavailable' as const,
       urn,
@@ -80,18 +87,36 @@ function parseFicha(html: string, urn: string, url: URL, offset: number, limit: 
   };
 }
 
-/** Resolves LexML metadata without allowing its availability to determine whether Senado data is served. */
-export async function ficha(urn: string, signal: AbortSignal, offset = 0, limit = 10) {
+/**
+ * Resolves LexML metadata without allowing its availability to determine whether Senado data is served.
+ * An expired `deadline`, shared with earlier requests of the same lookup, reports LexML as timed out;
+ * cancellation through `signal` propagates.
+ */
+export async function ficha(
+  urn: string,
+  signal: AbortSignal,
+  offset = 0,
+  limit = 10,
+  deadline?: AbortSignal,
+) {
   const url = new URL('/urn/', 'https://www.lexml.gov.br');
-  url.pathname += encodeURIComponent(urn).replaceAll('%3A', ':').replaceAll('%3B', ';');
+  url.pathname += encodeURIComponent(urn)
+    .replaceAll('%3A', ':')
+    .replaceAll('%3B', ';')
+    .replaceAll('%2C', ',');
   try {
-    const result = await request('lexml', url, signal, {
-      accept: 'text/html, application/xhtml+xml',
-    });
+    const result = await request(
+      'lexml',
+      url,
+      deadline ? AbortSignal.any([signal, deadline]) : signal,
+      { accept: 'text/html, application/xhtml+xml' },
+    );
     if (result.status === 404) return { status: 'not_found' as const, urn, url: url.href };
     return parseFicha(new TextDecoder().decode(result.body), urn, url, offset, limit);
   } catch (error) {
     signal.throwIfAborted();
+    if (deadline?.aborted)
+      return { status: 'unavailable' as const, urn, url: url.href, reason: 'upstream_timeout' };
     if (
       !(error instanceof McpError) ||
       ![

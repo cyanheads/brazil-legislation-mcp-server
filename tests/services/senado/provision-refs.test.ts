@@ -1,7 +1,9 @@
 /** @file tests/services/senado/provision-refs.test.ts — Reconciles Senado's two relation collections. */
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, expect, it, vi } from 'vitest';
+import { parseProvision } from '@/domain/citations/provision.js';
 import { getChanges } from '@/mcp-server/tools/definitions/get-changes.tool.js';
+import { decodeDetail } from '@/services/senado/norm-record.js';
 import { mergeProvisionReferences } from '@/services/senado/provision-refs.js';
 
 const title = 'Lei nº 13.709 de 14/08/2018';
@@ -214,4 +216,54 @@ it('adds missing provisions and reference-only acts once, preserving raw labels 
     if (block?.type !== 'text') throw new Error('Expected JSON text content.');
     expect(JSON.parse(block.text)).toEqual(JSON.parse(JSON.stringify(page.structuredContent)));
   }
+});
+
+/** Lei 8.069/1990 (ECA, Senado 549945, trimmed): Lei 15.487/2026 amended Art. 241-A and its penalty. */
+const eca = 'Lei nº 8.069 de 13/07/1990';
+const ecaAmendment = { codNormaPosterior: '43648873', dispositivo: 'Lei nº 15.487 de 06/08/2026' };
+const ecaVide = (labels: string[]) => ({
+  codnormaposterior: '43648873',
+  datAssinatura: '06/08/2026',
+  nomeNormaPosterior: 'Lei nº 15.487 de 06/08/2026',
+  datapub: '07/08/2026',
+  comentario: permanent,
+  itens: { item: labels.map((dispositivo) => ({ dispositivo, comentario: 'Alteração' })) },
+});
+const ecaDetail = (labels: string[]) => ({
+  id: '549945',
+  identificacao: {
+    tipo: 'LEI-n',
+    descricao: 'Lei Numerada',
+    numero: '8069',
+    norma: 'LEI-8069-1990-07-13',
+    normaNome: eca,
+    dataassinatura: '13/07/1990',
+  },
+  vides: { vide: ecaVide(labels) },
+  disps: {
+    disp: [
+      ['43649346', 'Art. 241-A, caput'],
+      ['43649424', 'Art. 241-A, Pena/Penalidade '],
+    ].map(([codItemDocumento, label]) => ({
+      nomeDispositivo: `${label} [${eca}]`,
+      codItemDocumento,
+      refs: { ref: [{ ...ecaAmendment, comentario: `Alteração (${permanent})` }] },
+    })),
+  },
+});
+
+it.each([
+  ['both items recorded on the act', ['Art. 241-A, caput ', 'Art. 241-A, Pena/Penalidade  ']],
+  ['only the caput recorded on the act', ['Art. 241-A, caput ']],
+])('keeps a penalty line apart from its owner caput with %s', (_case, labels) => {
+  const [record] = decodeDetail(
+    { DetalheDocumento: { documentos: { documento: ecaDetail(labels) } } },
+    '2026-12-09T00:00:00.000Z',
+  );
+  const items = record?.relations.find((edge) => edge.act_id === '43648873')?.items ?? [];
+  expect(items.map((item) => parseProvision(item.dispositivo)?.key)).toEqual([
+    '/article:241-A/caput:',
+    '/article:241-A/penalty:',
+  ]);
+  expect(items.map((item) => item.action)).toEqual(['Alteração', 'Alteração']);
 });

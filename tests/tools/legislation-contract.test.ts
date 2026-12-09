@@ -554,7 +554,7 @@ it('preserves in-order batch results, resolution guidance, and unprocessed citat
   expect(fetchMock).toHaveBeenCalledTimes(4);
 });
 
-it('returns a selector Senado rejects as that input’s result and resolves the rest', async () => {
+it('returns a rejected selector as that input’s result and resolves the rest', async () => {
   const fetchMock = network({ [`${api}LEI/13709/2018.json`]: () => detail() });
   const invalid = {
     status: 'not_found',
@@ -567,7 +567,7 @@ it('returns a selector Senado rejects as that input’s result and resolves the 
         'Lei 10/0999',
         'Lei 13.709, de 14 de agosto de 0999',
         'Lei de 16 de dezembro de 0830',
-        'URN:LEX:BR:FEDERAL:LEI:2018-08-14;13709',
+        'URN:LEX:BR:FEDERAL:LEI:2018-08-14;13709@2020-01-01',
         'Lei 13709/2018',
       ],
     }),
@@ -578,8 +578,8 @@ it('returns a selector Senado rejects as that input’s result and resolves the 
         { ...invalid, reason: 'invalid_year' },
         {
           status: 'not_found',
-          reason: 'invalid_selector',
-          guidance: 'Provide a valid Senado LexML URN.',
+          reason: 'invalid_urn',
+          guidance: 'Provide a typed citation, nickname, or Brazilian LexML URN.',
         },
         { status: 'found', norm: { id } },
       ],
@@ -1150,6 +1150,204 @@ it('requires both an annotation-only provision and dated corroboration for a pri
       ],
     },
   );
+});
+
+it.each([false, true])('reports LGPD revocations with include_superseded %s', async (include) => {
+  const vide = (
+    codnormaposterior: string,
+    nomeNormaPosterior: string,
+    datAssinatura: string,
+    datapub: string,
+    item: { dispositivo: string; comentario: string }[],
+  ) => ({
+    codnormaposterior,
+    nomeNormaPosterior,
+    datAssinatura,
+    datapub,
+    comentario: 'Declaração de Alteração Permanente',
+    itens: { item },
+  });
+  network({
+    [`${api}${id}.json`]: () =>
+      detail({
+        ...norm(),
+        vides: {
+          vide: [
+            vide('31172769', 'Lei nº 13.853 de 08/07/2019', '08/07/2019', '09/07/2019', [
+              { dispositivo: 'Art. 7, § 1 ', comentario: 'Revogação' },
+              { dispositivo: 'Art. 55-A, § 1 ', comentario: 'Acréscimo' },
+              { dispositivo: 'Art. 55-B, caput ', comentario: 'Acréscimo' },
+            ]),
+            vide('36512455', 'Lei nº 14.460 de 25/10/2022', '25/10/2022', '26/10/2022', [
+              { dispositivo: 'Art. 55-A, § 1 ', comentario: 'Revogação' },
+              { dispositivo: 'Art. 55-B, caput ', comentario: 'Revogação' },
+              { dispositivo: 'Art. 55-C, caput, Inciso 5 ', comentario: 'Revogação' },
+            ]),
+          ],
+        },
+      }),
+    /** Trimmed from Planalto's consolidated LGPD (Last-Modified 2026-04-23). */
+    [planaltoUrl]: () =>
+      new Response(
+        `<meta charset="utf-8"><p>LEI Nº 13.709, DE 14 DE AGOSTO DE 2018</p>
+<p>Art. 7º O tratamento de dados pessoais somente poderá ser realizado nas seguintes hipóteses:</p>
+<p><strike>§ 1º Nos casos de aplicação do disposto nos incisos II e III do caput deste artigo e excetuadas as hipóteses previstas no art. 4º desta Lei, o titular será informado das hipóteses em que será admitido o tratamento de seus dados.</strike> <span style="text-decoration:line-through"><a href="../Mpv/mpv869.htm#art3">(Revogado pela Medida Provisória nº 869, de 2018)</a></span></p>
+<p>§ 1º <a href="#art3">(Revogado)</a>. <a href="../../../_Ato2019-2022/2019/Lei/L13853.htm#art2">(Redação dada pela Lei nº 13.853, de 2019)</a></p>
+<p><span style="text-decoration:line-through">Art. 55-A. Fica criada, sem aumento de despesa, a Autoridade Nacional de Proteção de Dados (ANPD), órgão da administração pública federal, integrante da Presidência da República. <a href="../../../_Ato2019-2022/2019/Lei/L13853.htm#art2">(Incluído pela Lei nº 13.853, de 2019)</a></span></p>
+<p><span style="text-decoration:line-through">§ 1º A natureza jurídica da ANPD é transitória e poderá ser transformada pelo Poder Executivo em entidade da administração pública federal indireta, submetida a regime autárquico especial e vinculada à Presidência da República. <a href="../../../_Ato2019-2022/2019/Lei/L13853.htm#art2">(Incluído pela Lei nº 13.853, de 2019)</a></span> <strike><a href="../../../_Ato2019-2022/2022/Mpv/mpv1124.htm#art9">(Revogado pela Medida Provisória nº 1.124, de 2022)</a></strike> <a href="../../../_Ato2019-2022/2022/Lei/L14460.htm#art9">(Revogado pela Lei nº 14.460, de 2022)</a></p>
+<p>Art. 55-A. Fica criada a Agência Nacional de Proteção de Dados (ANPD), autarquia de natureza especial vinculada ao Ministério da Justiça e Segurança Pública. <a href="../../../_Ato2023-2026/2026/Lei/L15352.htm#art1">(Redação dada pela Lei nº 15.452, de 2026)</a></p>
+<p><strike>Art. 55-B. É assegurada autonomia técnica e decisória à ANPD. <a href="../../../_Ato2019-2022/2019/Lei/L13853.htm#art2">(Incluído pela Lei nº 13.853, de 2019)</a></strike> <strike><a href="../../../_Ato2019-2022/2022/Mpv/mpv1124.htm#art9">(Revogado pela Medida Provisória nº 1.124, de 2022)</a></strike> <a href="../../../_Ato2019-2022/2022/Lei/L14460.htm#art9">(Revogado pela Lei nº 14.460, de 2022)</a></p>
+<p>Art. 55-C. A ANPD é composta de: <a href="../../../_Ato2019-2022/2019/Lei/L13853.htm#art2">(Incluído pela Lei nº 13.853, de 2019)</a></p>
+<p><strike>V - Procuradoria; e <a href="../../../_Ato2019-2022/2022/Mpv/mpv1124.htm#art7">(Redação dada pela Medida Provisória nº 1.124, de 2022)</a></strike></p>
+<p>V - (revogado); <a href="../../../_Ato2019-2022/2022/Lei/L14460.htm#art7">(Redação dada pela Lei nº 14.460, de 2022)</a></p>`,
+        { headers: { 'Last-Modified': 'Thu, 23 Apr 2026 23:33:33 GMT' } },
+      ),
+  });
+  const revoked14460 = {
+    status: 'revoked',
+    revoking_act: { id: '36512455', name: 'Lei nº 14.460 de 25/10/2022', date: '2022-10-26' },
+  };
+  const output = tools.getText.output.parse(
+    success(
+      await runToolContract(tools.getText, {
+        norm: id,
+        articles: ['Art. 55-B', 'Art. 55-A, § 1º', 'Art. 7º, § 1º', 'Art. 55-C, V', 'Art. 55-A'],
+        include_superseded: include,
+      }),
+      {
+        kind: 'selected',
+        source: 'planalto',
+        selections: [
+          { ...revoked14460, address: 'Art. 55-B' },
+          { ...revoked14460, address: 'Art. 55-A, § 1º' },
+          {
+            status: 'revoked',
+            address: 'Art. 7º, § 1º',
+            revoking_act: {
+              id: '31172769',
+              name: 'Lei nº 13.853 de 08/07/2019',
+              date: '2019-07-09',
+            },
+          },
+          { ...revoked14460, address: 'Art. 55-C, V' },
+          { status: 'found', address: 'Art. 55-A' },
+        ],
+      },
+    ),
+  );
+  const markdown = output.selections?.map((selection) => selection.markdown ?? '') ?? [];
+  expect(markdown.slice(0, 4).map((text) => text.includes('<del>'))).toEqual(
+    Array(4).fill(include),
+  );
+  expect(markdown[0]).toMatch(/\[\(Revogado pela Lei nº 14\.460, de 2022\)\]\([^)]+\)$/u);
+  expect(markdown[2]).toMatch(include ? /^<del>§ 1º Nos casos[\s\S]*\n\n§ 1º \[/u : /^§ 1º \[/u);
+  expect(markdown[3]).toMatch(
+    include ? /^<del>V - Procuradoria; e[\s\S]*\n\nV - \(revogado\);/u : /^V - \(revogado\);/u,
+  );
+  expect(markdown[4]).not.toContain('§ 1º');
+  expect(output).not.toHaveProperty('norm_revocation');
+});
+
+it('returns a later revocation in full on both surfaces without revoking a missing provision', async () => {
+  const kind = 'Declaração de Revogação Permanente da Norma no Todo';
+  network({
+    [`${api}${id}.json`]: () =>
+      detail({
+        ...norm(),
+        vides: {
+          vide: [
+            later,
+            {
+              codnormaposterior: '38039732',
+              nomeNormaPosterior: 'Lei nº 14.785 de 27/12/2023',
+              datAssinatura: '27/12/2023',
+              datapub: '28/12/2023',
+              comentario: kind,
+              itens: null,
+            },
+          ],
+        },
+      }),
+    [planaltoUrl]: () =>
+      new Response(
+        '<meta charset="utf-8"><p>LEI Nº 13.709, DE 14 DE AGOSTO DE 2018</p><p>Art. 1º Texto.</p>',
+        { headers: { 'Last-Modified': 'Sat, 01 Jan 2022 12:00:00 GMT' } },
+      ),
+  });
+  const act = { id: '38039732', name: 'Lei nº 14.785 de 27/12/2023', date: '2023-12-28' };
+  const output = tools.getText.output.parse(
+    success(await runToolContract(tools.getText, { norm: id, articles: ['Art. 1º', 'Art. 2º'] }), {
+      kind: 'selected',
+      source_date: '2022-01-01',
+      acts_after_source: {
+        status: 'known',
+        acts: [{ ...act, date_basis: 'publication', provisions: [] }],
+      },
+      selections: [
+        { status: 'found', markdown: 'Art. 1º Texto.' },
+        { status: 'not_found', reason: 'No matching provision appears in the served text.' },
+      ],
+    }),
+  );
+  expect(output.norm_revocation).toEqual({ ...act, date_basis: 'publication', kind });
+});
+
+it('revokes only provisions the text prints under an earlier revocation in full, with its notice on both surfaces', async () => {
+  const kind = 'Declaração de Revogação Permanente da Norma no Todo';
+  const act = { id: '33382036', name: 'Lei nº 14.133 de 01/04/2021', date: '2021-04-01' };
+  network({
+    [`${api}${id}.json`]: () =>
+      detail({
+        ...norm(),
+        vides: {
+          vide: [
+            later,
+            {
+              codnormaposterior: act.id,
+              nomeNormaPosterior: act.name,
+              datAssinatura: '01/04/2021',
+              datapub: '01/04/2021',
+              comentario: kind,
+              itens: null,
+            },
+          ],
+        },
+      }),
+    [planaltoUrl]: () =>
+      new Response(
+        '<meta charset="utf-8"><p>LEI Nº 13.709, DE 14 DE AGOSTO DE 2018</p><p>Art. 1º Texto.</p><p><strike>Art. 2º Texto anterior.</strike></p>',
+        { headers: { 'Last-Modified': 'Sat, 01 Jan 2022 12:00:00 GMT' } },
+      ),
+  });
+  const output = tools.getText.output.parse(
+    success(
+      await runToolContract(tools.getText, {
+        norm: id,
+        articles: ['Art. 1º', 'Art. 2º', 'Art. 99'],
+      }),
+      {
+        kind: 'selected',
+        source_date: '2022-01-01',
+        norm_revocation: { ...act, date_basis: 'publication', kind },
+        notices: expect.arrayContaining([
+          `Senado records ${act.name}, published 2021-04-01, as revoking this norm in full. Printed provisions may not be in force.`,
+        ]),
+        selections: [
+          { status: 'found', markdown: 'Art. 1º Texto.' },
+          {
+            status: 'revoked',
+            address: 'Art. 2º',
+            revoking_act: act,
+            reason: 'Senado records the whole norm revoked on or before the source date.',
+          },
+          { status: 'not_found', reason: 'No matching provision appears in the served text.' },
+        ],
+      },
+    ),
+  );
+  const [printed, , absent] = output.selections ?? [];
+  expect(printed).not.toHaveProperty('revoking_act');
+  expect(absent).not.toHaveProperty('revoking_act');
 });
 
 it('groups nested provisions by affected act in both directions and continues to a second page', async () => {

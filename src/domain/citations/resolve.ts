@@ -7,7 +7,7 @@ import { normalizeNumber } from '../../services/senado/decode.js';
 import type { MetadataOptions } from '../../services/senado/metadata-cache.js';
 import { mpReissue } from '../../services/senado/mp-reissue.js';
 import { expandTypeFamily } from '../../services/senado/reference.js';
-import { detail, listByNumber } from '../../services/senado/senado-service.js';
+import { detail, lexUrnPattern, listByNumber } from '../../services/senado/senado-service.js';
 import {
   type NormRecord,
   type NormSummary,
@@ -158,16 +158,10 @@ function parseSelector(selector: string, allowId: boolean): Parsed {
   if (/^\d+$/u.test(value))
     return allowId ? { kind: 'id', id: value } : { kind: 'invalid', reason: 'missing_type' };
   if (value.startsWith('urn:')) {
-    if (!/^urn:lex:br[:;][\p{L}\p{N}.;_:-]+$/iu.test(selector))
-      return { kind: 'invalid', reason: 'invalid_urn' };
-    return {
-      kind: 'urn',
-      urn: selector,
-      outside:
-        !/^urn:lex:br:(?:federal|supremo\.tribunal\.federal|senado\.federal|congresso\.nacional):/iu.test(
-          selector,
-        ),
-    };
+    // LEX names are case-insensitive and created in lower case; Senado and LexML match them exactly.
+    const urn = selector.toLowerCase();
+    if (!lexUrnPattern.test(urn)) return { kind: 'invalid', reason: 'invalid_urn' };
+    return { kind: 'urn', urn, outside: urn.startsWith('urn:lex:br;') };
   }
   if (aliases.has(value)) return { kind: 'nickname', nickname: selector };
   const prefix = typePrefixes.find(([t]) => value.startsWith(`${t} `));
@@ -252,6 +246,12 @@ function choose<T extends NormSummary>(records: T[]) {
       'Try brlaw_search_norms with a Portuguese nickname, or check the type, number and signature year.',
   };
 }
+
+/**
+ * One deadline for a URN lookup, spanning the Senado request and the LexML fallback after a Senado
+ * miss. It equals Senado's own request deadline, so the fallback never outlasts a Senado-only lookup.
+ */
+const urnLookupMs = 20_000;
 
 /** Page of the LexML doctrine table served for an outside-base URN. */
 interface DoctrinePage {
@@ -351,14 +351,26 @@ async function resolveParsed(
     case 'id':
       return choose(await detail(parsed, signal, options));
     case 'urn': {
-      if (parsed.outside)
+      const deadline = AbortSignal.timeout(urnLookupMs);
+      if (!parsed.outside) {
+        const records = await detail({ kind: 'urn', urn: parsed.urn }, signal, options);
+        if (records.length) return choose(records);
+      }
+      const lexml = await ficha(parsed.urn, signal, doctrine?.offset, doctrine?.limit, deadline);
+      if (!parsed.outside && lexml.status === 'not_found')
         return {
           found: false as const,
-          reason: 'outside_base' as const,
-          metadata_only: true,
-          lexml: await ficha(parsed.urn, signal, doctrine?.offset, doctrine?.limit),
+          reason: 'not_found' as const,
+          guidance:
+            'Neither Senado nor LexML holds this URN. Check its authority, type, date and number, or search with brlaw_search_norms.',
+          lexml,
         };
-      return choose(await detail({ kind: 'urn', urn: parsed.urn }, signal, options));
+      return {
+        found: false as const,
+        reason: 'outside_base' as const,
+        metadata_only: true,
+        lexml,
+      };
     }
     case 'nickname':
       return resolveNickname(parsed.nickname, signal, options);
@@ -541,10 +553,22 @@ async function resolveLookup(parsed: Parsed, signal: AbortSignal, options: Metad
 }
 
 /**
+ * Deadline for one citation lookup call, across every Senado request, LexML spacing wait, LexML
+ * request and retry its lookups chain. MCP SDK clients abandon a request after 60 s; this leaves
+ * the response 15 s to reach them. It exceeds the 20 s Senado request and URN lookup deadlines, so
+ * a single citation those bound finishes as it would alone.
+ */
+export const lookupDeadlineMs = 45_000;
+
+/**
  * Resolve each citation independently: a selector Senado rejects or a recoverable upstream outage
- * becomes that input's result, and the rest of the batch still resolves.
+ * becomes that input's result, and the rest of the batch still resolves. Inputs the call deadline
+ * reaches before or during their lookup are returned unresolved in `unprocessed`, in input order,
+ * ahead of any inputs after the first 25.
  */
 export async function lookupCitations(citations: string[], signal: AbortSignal) {
+  const deadline = AbortSignal.timeout(lookupDeadlineMs);
+  const bounded = AbortSignal.any([signal, deadline]);
   const seen = new Map<string, ReturnType<typeof resolveLookup>>();
   let senadoTimeout: McpError | undefined;
   const options = {
@@ -555,6 +579,7 @@ export async function lookupCitations(citations: string[], signal: AbortSignal) 
   const results = [];
   for (const input of citations.slice(0, 25)) {
     signal.throwIfAborted();
+    if (deadline.aborted) break;
     const { parsed, provisionAddress } = parseRequest(input, false);
     const request = { parsed, ...(provisionAddress && { provision: provisionAddress.address }) };
     const key = JSON.stringify(
@@ -563,7 +588,7 @@ export async function lookupCitations(citations: string[], signal: AbortSignal) 
         : parsed,
     );
     try {
-      const pending = seen.get(key) ?? resolveLookup(parsed, signal, options);
+      const pending = seen.get(key) ?? resolveLookup(parsed, bounded, options);
       seen.set(key, pending);
       const result = await pending;
       if (result.found) {
@@ -593,6 +618,8 @@ export async function lookupCitations(citations: string[], signal: AbortSignal) 
       }
     } catch (error) {
       signal.throwIfAborted();
+      // The deadline ended this lookup: leave it for a follow-up call rather than report an outage.
+      if (deadline.aborted) break;
       if (!(error instanceof McpError)) throw error;
       if (
         error.code === JsonRpcErrorCode.InvalidParams &&
@@ -628,5 +655,5 @@ export async function lookupCitations(citations: string[], signal: AbortSignal) 
       });
     }
   }
-  return { results, unprocessed: citations.slice(25) };
+  return { results, unprocessed: citations.slice(results.length) };
 }

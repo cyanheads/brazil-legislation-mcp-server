@@ -5,6 +5,7 @@ import { invalidParams, McpError } from '@cyanheads/mcp-ts-core/errors';
 import { z } from 'zod';
 import {
   changesAfter,
+  normRevocation,
   provisionRelation,
   provisionScope,
   revokingAct,
@@ -100,10 +101,10 @@ type Selection =
       status: 'revoked';
       address: string;
       markdown?: string;
-      revoking_act: NonNullable<ReturnType<typeof revokingAct>>;
+      revoking_act: NonNullable<ReturnType<typeof revokingAct>>['act'];
       reason: string;
     } & SelectionEvidence)
-  | ({ input: string; status: 'not_found'; reason: string } & SelectionEvidence)
+  | ({ input: string; status: 'not_found'; reason: string; markdown?: string } & SelectionEvidence)
   | { input: string; status: 'ambiguous'; candidates: string[] };
 
 interface DatedAct {
@@ -129,7 +130,13 @@ interface Section {
   id: string;
 }
 
-type Base = { requested_version: Version; requested_language: Language; notices: string[] };
+type Base = {
+  requested_version: Version;
+  requested_language: Language;
+  /** Norm-level evidence, independent of the edition served. */
+  norm_revocation?: NonNullable<ReturnType<typeof normRevocation>>;
+  notices: string[];
+};
 type Served = Base &
   Omit<TextSource, 'parsed'> & {
     acts_after_source:
@@ -364,10 +371,7 @@ function selectArticle(
   };
   const blocks = source.parsed.blocks;
   const printed = blocks.flatMap((block, index) =>
-    block.provision &&
-    block.markdown &&
-    (historical || !block.superseded || block.noteOnly) &&
-    sameAddress(block.provision)
+    block.provision && block.markdown && sameAddress(block.provision)
       ? [
           {
             index,
@@ -379,9 +383,11 @@ function selectArticle(
         ]
       : [],
   );
-  const visible = printed.filter((block) => !block.superseded);
+  /** Status reads the current text in both modes; struck wording only adds history to the markdown. */
+  const current = printed.filter((block) => !block.superseded || block.noteOnly);
+  const visible = current.filter((block) => !block.superseded);
   const active = visible.filter((block) => !block.noteOnly);
-  const matches = active.length ? active : visible.length ? visible : printed;
+  const matches = active.length ? active : visible.length ? visible : current;
   const match = matches[0];
   const caput = wanted.components.at(-1)?.kind === 'caput';
   const mainScope = matches.some((item) => item.address.scope === 'ADCT')
@@ -400,6 +406,15 @@ function selectArticle(
     return { input, status: 'ambiguous', candidates };
   }
   const scoped = selectionScope(wanted, match?.address, blocks, standaloneAdct);
+  const scopeOf = (address: ProvisionAddress) => provisionScope(address.scope, standaloneAdct);
+  const printedScopes = new Set(printed.map((block) => scopeOf(block.address)));
+  /**
+   * Every printed instance of the provision, struck ones included, in the selection's scope. An
+   * unscoped address without current text reads the one scope its struck wording is printed in.
+   */
+  const history = printed.filter((block) =>
+    scoped ? scopeOf(block.address) === scopeOf(scoped) : printedScopes.size === 1,
+  );
   const laterChanges: SelectionEvidence =
     placed && scoped && scoped.components[0]?.kind === 'article'
       ? {
@@ -423,6 +438,49 @@ function selectArticle(
           }),
         }
       : {};
+  const annex = wanted.components[0]?.kind === 'annex';
+  /**
+   * Render each anchor with its adjacent struck predecessors (historical mode) and the provisions
+   * below it. Ranges never overlap, so a block shared by two anchors prints once.
+   */
+  const text = (anchors: typeof printed) => {
+    const parts: string[] = [];
+    let covered = 0;
+    for (const { index, address } of anchors) {
+      if (index < covered) continue;
+      const level = address.components.length;
+      const annexLevel = blocks[index]?.heading?.level ?? 0;
+      let start = index;
+      while (start > covered) {
+        const before = blocks[start - 1];
+        if (!historical || !before?.superseded || before.provision?.key !== address.key) break;
+        start--;
+      }
+      let end = index + 1;
+      for (; end < blocks.length; end++) {
+        const next = blocks[end];
+        if (!next) continue;
+        if (next.superseded && next.provision?.key === address.key) continue;
+        if (
+          annex
+            ? next.heading && next.heading.level <= annexLevel
+            : next.signOff || (next.heading && next.heading.level < 6)
+        )
+          break;
+        if (!annex && next.provision && (caput || next.provision.components.length <= level)) break;
+      }
+      covered = end;
+      const range = blocks.slice(start, end);
+      parts.push(
+        render(
+          annex || historical
+            ? range
+            : range.filter((block) => !block.superseded || (match?.noteOnly && block.noteOnly)),
+        ),
+      );
+    }
+    return parts.join('\n\n');
+  };
   if (
     !match ||
     (match.noteOnly &&
@@ -433,63 +491,54 @@ function selectArticle(
       source.served_language === 'pt' &&
       source.source_date &&
       scoped
-        ? revokingAct(record, scoped.address, source.source_date)
+        ? revokingAct(record, scoped.address, source.source_date, {
+            // Mode-independent: struck blocks keep their address even when they print nothing.
+            printed: blocks.some(
+              (block) =>
+                block.provision &&
+                sameAddress(block.provision) &&
+                scopeOf(block.provision) === scopeOf(scoped),
+            ),
+          })
         : undefined;
+    /** Historical markup adds every struck instance of the provision, in page order, with any surviving note. */
+    const markdown = historical ? text(history) : match?.markdown;
     if (evidence)
       return {
         input,
         status: 'revoked',
         address: match ? selectedAddress(wanted, match.address) : wanted.address,
-        revoking_act: evidence,
-        reason: 'Senado records an explicit revocation before or on the source date.',
-        ...(match && { markdown: match.markdown }),
+        revoking_act: evidence.act,
+        reason:
+          evidence.basis === 'norm'
+            ? 'Senado records the whole norm revoked on or before the source date.'
+            : 'Senado records an explicit revocation before or on the source date.',
+        ...(markdown ? { markdown } : {}),
         ...laterChanges,
       };
     if (!match)
       return {
         input,
         status: 'not_found',
-        reason: 'No matching provision appears in the served text.',
+        ...(markdown
+          ? {
+              reason: 'Only struck wording of this provision appears in the served text.',
+              markdown,
+            }
+          : historical && printedScopes.size > 1
+            ? {
+                reason:
+                  'Struck wording of this address appears in more than one scope. Qualify the address with its scope.',
+              }
+            : { reason: 'No matching provision appears in the served text.' }),
         ...laterChanges,
       };
   }
-  const annex = wanted.components[0]?.kind === 'annex';
-  const level = match.address.components.length;
-  const annexLevel = blocks[match.index]?.heading?.level ?? 0;
-  const text = matches
-    .map(({ index }) => {
-      let start = index;
-      while (start > 0) {
-        const before = blocks[start - 1];
-        if (!historical || !before?.superseded || before.provision?.key !== match.address.key)
-          break;
-        start--;
-      }
-      let end = index + 1;
-      for (; end < blocks.length; end++) {
-        const next = blocks[end];
-        if (!next) continue;
-        if (next.superseded && next.provision?.key === match.address.key) continue;
-        if (
-          annex
-            ? next.heading && next.heading.level <= annexLevel
-            : next.signOff || (next.heading && next.heading.level < 6)
-        )
-          break;
-        if (!annex && next.provision && (caput || next.provision.components.length <= level)) break;
-      }
-      const range = blocks.slice(start, end);
-      return render(
-        annex || historical
-          ? range
-          : range.filter((block) => !block.superseded || (match.noteOnly && block.noteOnly)),
-      );
-    })
-    .join('\n\n');
   return {
     input,
     status: 'found',
-    markdown: text,
+    // A note-only provision shows all of its struck history, as it would if Senado revoked it.
+    markdown: historical && match.noteOnly ? text(history) : text(matches),
     address: selectedAddress(wanted, match.address),
     ...laterChanges,
   };
@@ -558,6 +607,17 @@ function selectionScope(
   return formatProvision(wanted.components, possible.values().next().value);
 }
 
+/** What Senado records about a revocation in full, without claiming when or whether it took effect. */
+function revocationNotice(act: NonNullable<Base['norm_revocation']>): string {
+  const when =
+    act.date_basis === 'publication'
+      ? `published ${act.date}`
+      : act.date_basis === 'signature'
+        ? `signed ${act.date}`
+        : 'with no recorded date';
+  return `Senado records ${act.name}, ${when}, as revoking this norm in full. Printed provisions may not be in force.`;
+}
+
 /** Read official text and its dated amendment evidence, or return available publications when it cannot be served. */
 export async function readText(
   record: NormRecord,
@@ -572,10 +632,12 @@ export async function readText(
       reason: 'publication_language_conflict',
     });
   }
+  const revocation = normRevocation(record);
   const base: Base = {
     requested_version: input.publication_id ? 'publication' : (input.version ?? 'consolidated'),
     requested_language: input.language ?? (entry ? languageOf(entry) : 'pt'),
-    notices: [],
+    ...(revocation && { norm_revocation: revocation }),
+    notices: revocation ? [revocationNotice(revocation)] : [],
   };
   const found = await findText(record, input, entry, base, signal);
   if (!found)

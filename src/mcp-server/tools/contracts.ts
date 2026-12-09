@@ -12,7 +12,9 @@ export const normInput = z
   .string()
   .trim()
   .min(1)
-  .describe('Senado ID, exact LexML URN, Portuguese citation, or nickname such as LGPD.');
+  .describe(
+    'Senado ID, work-level LexML URN (no @, $ or ~ suffix), Portuguese citation, or nickname such as LGPD.',
+  );
 export const optionalText = z.preprocess(
   (v) => (typeof v === 'string' && !v.trim() ? undefined : v),
   z.string().trim().optional(),
@@ -132,11 +134,13 @@ export const parsedSelector = z
       .enum(['id', 'urn', 'nickname', 'citation', 'invalid'])
       .describe('Recognized selector form.'),
     id: z.string().optional().describe('Digits from a direct Senado ID.'),
-    urn: z.string().optional().describe('Exact Brazilian LexML URN.'),
+    urn: z.string().optional().describe('Brazilian LexML URN as looked up, lowercased.'),
     outside: z
       .boolean()
       .optional()
-      .describe('Whether a LexML URN falls outside the federal legislation base.'),
+      .describe(
+        'Whether the URN names a state or municipal jurisdiction, answered from LexML metadata without a Senado lookup.',
+      ),
     nickname: z.string().optional().describe('Portuguese nickname parsed from the selector.'),
     type: z.string().optional().describe('Senado type code parsed from a citation.'),
     number: z.string().optional().describe('Norm number parsed from a numbered citation.'),
@@ -173,7 +177,9 @@ export const missFields = {
   metadata_only: z
     .boolean()
     .optional()
-    .describe('True for records outside the federal legislation base.'),
+    .describe(
+      'True when the URN is outside the Senado base, so LexML is its only source. Check lexml.status for whether LexML returned metadata.',
+    ),
 };
 export const pageInput = {
   limit: z

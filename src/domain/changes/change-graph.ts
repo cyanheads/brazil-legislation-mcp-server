@@ -38,6 +38,24 @@ const explicitRevocations: ReadonlySet<string> = new Set([
   'Revogação',
   'Revogação por consolidação',
 ]);
+/**
+ * Relation kinds that revoke the whole norm outright; Senado records them without provision items.
+ * Conditional, partial, provisional, vetoed and contrary-provision revocations are not counted.
+ */
+const wholeNormRevocations: ReadonlySet<string> = new Set([
+  'Declaração de Revogação Permanente da Norma no Todo',
+  'Declaração de Revogação por Consolidação da Norma no Todo',
+  'Declaração de Revogação Provisória com Efeito de Revogação Permanente da Norma no Todo',
+]);
+/** Relation kinds that restore the whole norm, cancelling an earlier revocation in full. */
+const wholeNormRestorations: ReadonlySet<string> = new Set([
+  'Declaração de Revigoração Permanente da Norma no Todo',
+  'Declaração de Revigoração Provisória da Norma no Todo',
+  'Declaração de Revigoração Temporária da Norma no Todo',
+  'Declaração de Repristinação',
+  'Declaração de Restabelecimento de Efeitos da Norma no Todo',
+  'Declaração de Retirada de Efeito de Declaração de Revogação da Norma no Todo',
+]);
 const order = new Intl.Collator('pt-BR', { numeric: true });
 
 const classes = [
@@ -89,14 +107,23 @@ export function summarizeChanges(edges: RawRelation[]) {
   return [...groups.values()];
 }
 
-/** Dates describe the related acts recorded after the source date, independent of legal effect. */
+/**
+ * Dates describe the related acts recorded after the source date, independent of legal effect. A
+ * revocation in full lists no provisions, nor does a restoration recorded beside one.
+ */
 export function changesAfter(record: NormRecord, date: string) {
+  const revokedInFull = record.relations.some(
+    (edge) => edge.direction === 'changed_by' && wholeNormRevocations.has(edge.kind),
+  );
   return record.relations
     .flatMap((edge) => {
       const actDate = edge.date_published ?? edge.date_signed;
       if (edge.direction !== 'changed_by' || !actDate || actDate <= date) return [];
       const items = edge.items.filter((item) => wording.has(item.action));
-      return items.length
+      const wholeNorm =
+        wholeNormRevocations.has(edge.kind) ||
+        (revokedInFull && wholeNormRestorations.has(edge.kind));
+      return items.length || wholeNorm
         ? [
             {
               id: edge.act_id,
@@ -111,8 +138,59 @@ export function changesAfter(record: NormRecord, date: string) {
     .sort((a, b) => b.date.localeCompare(a.date));
 }
 
-/** A same-day conflict or a later amendment prevents inferring that an absent provision was revoked. */
-export function revokingAct(record: NormRecord, address: string, date: string) {
+/**
+ * The latest revocation of the whole norm, on or before `date` when given, unless a restoration not
+ * provably earlier cancels it. An undated revocation is reported without a date, and never as of one.
+ */
+export function normRevocation(record: NormRecord, date?: string) {
+  const events = record.relations.flatMap((edge) => {
+    const revokes = wholeNormRevocations.has(edge.kind);
+    if (edge.direction !== 'changed_by' || !(revokes || wholeNormRestorations.has(edge.kind)))
+      return [];
+    const day = edge.date_published ?? edge.date_signed;
+    if (date && (day ? day > date : revokes)) return [];
+    return [{ edge, day, revokes }];
+  });
+  const [last] = events
+    .filter((event) => event.revokes)
+    .sort(
+      (a, b) =>
+        (b.day ?? '').localeCompare(a.day ?? '') || order.compare(a.edge.act_id, b.edge.act_id),
+    );
+  if (
+    !last ||
+    events.some((event) => !event.revokes && (!event.day || !last.day || event.day >= last.day))
+  )
+    return;
+  const { edge, day } = last;
+  return {
+    id: edge.act_id,
+    name: edge.act_name,
+    ...(day && { date: day }),
+    date_basis: edge.date_published
+      ? ('publication' as const)
+      : edge.date_signed
+        ? ('signature' as const)
+        : ('unknown' as const),
+    kind: edge.kind,
+    ...(edge.note && { note: edge.note }),
+  };
+}
+
+/**
+ * A same-day conflict or a later amendment prevents inferring that an absent provision was revoked.
+ * The provision's own items decide first (`basis: 'provision'`). A revocation in full of the norm
+ * (`basis: 'norm'`) applies when they decide nothing and none of them is dated on or after it, and
+ * only to a provision the norm is known to hold: `printed` in the served text in any form, struck
+ * wording included, or carrying its own items by `date`. An address the norm never had stays
+ * unrevoked.
+ */
+export function revokingAct(
+  record: NormRecord,
+  address: string,
+  date: string,
+  { printed }: { printed: boolean },
+): { basis: 'provision' | 'norm'; act: { id: string; name: string; date: string } } | undefined {
   const wanted = parseProvision(address);
   if (!wanted) return;
   const standaloneAdct = record.type === 'ADCT';
@@ -139,12 +217,15 @@ export function revokingAct(record: NormRecord, address: string, date: string) {
     .sort((a, b) => b.date.localeCompare(a.date));
   const last = history[0];
   if (
-    !last ||
-    !explicitRevocations.has(last.action) ||
-    history.some((i) => i.date === last.date && i.action !== last.action)
+    last &&
+    explicitRevocations.has(last.action) &&
+    !history.some((i) => i.date === last.date && i.action !== last.action)
   )
-    return;
-  return { id: last.id, name: last.name, date: last.date };
+    return { basis: 'provision', act: { id: last.id, name: last.name, date: last.date } };
+  if (!printed && !last) return;
+  const whole = normRevocation(record, date);
+  if (!whole?.date || (last && last.date >= whole.date)) return;
+  return { basis: 'norm', act: { id: whole.id, name: whole.name, date: whole.date } };
 }
 
 export interface ChangeFilters {
@@ -187,6 +268,12 @@ function containsProvision(
     wanted.components.every((part, index) => {
       const candidate = actual.components[index];
       if (!candidate) return false;
+      // The text prints an owner's penalty or infraction line right after its caput.
+      if (
+        part.kind === 'caput' &&
+        (candidate.kind === 'penalty' || candidate.kind === 'infraction')
+      )
+        return true;
       // Senado can place an inciso under the article caput, which the canonical address omits.
       if (
         part.kind === 'caput' &&

@@ -6,6 +6,7 @@ import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { NormSummary } from '@/services/senado/types.js';
+import { cpuPerCallMicros, expectLinearGrowth } from '../helpers/cpu-timing.js';
 
 const api = 'https://legis.senado.leg.br/dadosabertos/legislacao/';
 const identity = {
@@ -53,11 +54,11 @@ function detail(id: string, identificacao: object) {
   return Response.json({ DetalheDocumento: { documentos: { documento: { id, identificacao } } } });
 }
 
-function network(routes: Record<string, () => Response>) {
-  const fetchMock = vi.fn((url: URL) => {
+function network(routes: Record<string, (init?: RequestInit) => Response | Promise<Response>>) {
+  const fetchMock = vi.fn(async (url: URL, init?: RequestInit) => {
     const route = routes[url.href];
     if (!route) return new Response('Unexpected fixture request', { status: 418 });
-    return route();
+    return route(init);
   });
   vi.stubGlobal('fetch', fetchMock);
   return fetchMock;
@@ -674,3 +675,523 @@ it('keeps ADC search filters on the distinct Ato Declaratório family', async ()
   expect(JSON.parse(block.text)).toEqual(JSON.parse(JSON.stringify(result.structuredContent)));
   expect(fetchMock).not.toHaveBeenCalled();
 });
+
+const senadoUrn = (urn: string) => `${api}urn.json?urn=${encodeURIComponent(urn)}`;
+const lexmlUrn = (urn: string) => `https://www.lexml.gov.br/urn/${urn}`;
+/** Senado urn.json identities as captured, covering each federal authority shape. */
+const heldUrns = [
+  [
+    'urn:lex:br:camara.deputados:resolucao:1991-09-25;9',
+    '559394',
+    {
+      tipo: 'RCD',
+      descricao: 'Resolução da Câmara dos Deputados',
+      numero: '9',
+      norma: 'RCD-9-1991-09-25',
+      normaNome: 'Resolução da Câmara dos Deputados nº 9 de 25/09/1991',
+      dataassinatura: '25/09/1991',
+      apelido: 'RCD-9-1991-09-25',
+    },
+  ],
+  [
+    'urn:lex:br:presidente.republica:mensagem.veto.parcial:2018-08-14;451',
+    '27457364',
+    {
+      tipo: 'MSVP',
+      descricao: 'Mensagem de Veto Parcial',
+      numero: '451',
+      norma: 'MSVP-451-2018-08-14',
+      normaNome: 'Mensagem de Veto Parcial nº 451 de 14/08/2018',
+      dataassinatura: '14/08/2018',
+      apelido: 'MSVP-451-2018-08-14',
+    },
+  ],
+  [
+    'urn:lex:br:presidente.congresso.nacional:ato:2016-05-02;20',
+    '593763',
+    {
+      tipo: 'APN-n',
+      descricao: 'Ato do Presidente do Congresso Nacional Numerado',
+      numero: '20',
+      norma: 'APN-20-2016-05-02',
+      normaNome: 'Ato do Presidente do Congresso Nacional nº 20 de 02/05/2016',
+      dataassinatura: '02/05/2016',
+      apelido: 'APN-20-2016-05-02',
+    },
+  ],
+  [
+    'urn:lex:br:senado.federal;mesa.diretora:ato:2001-01-30;1',
+    '43296718',
+    {
+      tipo: 'AMS',
+      descricao: 'Ato da Mesa do Senado Federal',
+      numero: '1',
+      norma: 'AMS-1-2001-01-30',
+      normaNome: 'Ato da Mesa do Senado Federal nº 1 de 30/01/2001',
+      dataassinatura: '30/01/2001',
+      apelido: 'AMS-1-2001-01-30',
+    },
+  ],
+  [
+    'urn:lex:br:senado.federal;presidente,camara.deputados;presidente:ato.conjunto:2019-09-26;1',
+    '36663973',
+    {
+      tipo: 'ACL',
+      descricao:
+        'Ato Conjunto do Presidente do Senado Federal e do Presidente da Câmara dos Deputados',
+      numero: '1',
+      norma: 'ACL-1-2019-09-26',
+      normaNome:
+        'Ato Conjunto do Presidente do Senado Federal e do Presidente da Câmara dos Deputados nº 1 de 26/09/2019',
+      dataassinatura: '26/09/2019',
+      apelido: 'ACL-1-2019-09-26',
+    },
+  ],
+  [
+    'urn:lex:br:federal:lei:2018-08-14;13709',
+    '27457334',
+    {
+      ...identity,
+      apelido:
+        'LEI-13709-2018-08-14 , Lei Geral de Proteção de Dados (2018) (LGPD) , Lei Geral de Proteção de Dados Pessoais (2018) (LGPDP)',
+    },
+  ],
+] as const;
+const heldRoutes = Object.fromEntries(
+  heldUrns.map(([urn, id, identificacao]) => [
+    senadoUrn(urn),
+    () => detail(id, { ...identificacao, urlDocumento: `https://normas.leg.br/?urn=${urn}` }),
+  ]),
+);
+/** Senado's urn.json answer for a URN it does not hold, as captured. */
+const senadoMiss = () =>
+  Response.json({
+    DetalheDocumento: {
+      noNamespaceSchemaLocation:
+        'https://legis.senado.leg.br/dadosabertos/dados/DetalheDocumentov3.xsd',
+      Metadados: {
+        Versao: '09/12/2026 08:42:17',
+        VersaoServico: '3',
+        DataVersaoServico: '2017-02-01',
+        DescricaoDataSet: 'Obtém detalhes de uma Norma Jurídica por meio da sua URN.',
+      },
+    },
+  });
+const bill = 'urn:lex:br:senado.federal:projeto.lei;plc:2018;53';
+const fabricated = 'urn:lex:br:federal:lei:2018-08-14;99999';
+const state = 'urn:lex:br;sao.paulo:estadual:lei:2011-12-26;14662';
+const fichaRow = (label: string, value: string) =>
+  `<div class="list-group-item"><div class="row"><div class="col-xs-12 col-sm-12 col-md-1 col-lg-1 text-right"><strong>${label}</strong></div><div class="col-xs-12 col-sm-12 col-md-11 col-lg-11 text-left">${value}</div></div></div>`;
+/** Trimmed LexML fichas and miss page, as captured. */
+const billFicha = `<html><head><title>[ Projeto de Lei (CD) nº 4060/2012 &gt; Projeto de Lei da Câmara nº 53/2018 &gt; Veto nº 33/2018 : Lei nº 13.709 de 14/08/2018 ] - [ PL 4060/2012 &gt; PLC 53/2018 &gt; VET 33/2018 : LEI-13709-2018-08-14 ] - 4060/12 :: Proposições Legislativas::Projeto de Lei 4060/2012 (Federal::Legislativo::Câmara dos Deputados - Brasil) :: </title></head><body><div class="list-group">${fichaRow('Autoridade', 'Câmara dos Deputados')}${fichaRow('Nome Uniforme', 'urn:lex:br:camara.deputados:projeto.lei;pl:2012-06-13;4060')}${fichaRow('Nome Uniforme', bill)}</div></body></html>`;
+const stateFicha = `<html><head><title>Lei nº 14.662, de 26/12/2011 - 14662/11 :: Legislação::Lei 14662/2011 (Estadual - São Paulo) :: </title></head><body><div class="list-group">${fichaRow('Localidade', 'São Paulo')}${fichaRow('Autoridade', 'Estadual')}${fichaRow('Nome Uniforme', state)}${fichaRow('Mais detalhes', '<a target="_blank" class="noprint" href="http://www.al.sp.gov.br/norma/?id=164925">Assembléia Legislativa do Estado de São Paulo (SP)</a>')}</div></body></html>`;
+const missPage = `<html><head><meta http-equiv="Content-Type" content="text/html; charset=UTF-8"
+<title>Resolver de URN :: urn não encontrada</title>
+</head>
+<body>
+<h3>
+O documento solicitado não pôde de ser encontrado, embora a urn informada possa ser válida.
+</h3>
+<h3>
+${fabricated}
+</h3>
+</body>
+`;
+
+it('resolves federal URNs Senado holds under any authority and in any letter case', async () => {
+  const fetchMock = network(heldRoutes);
+  const { results } = await lookup([
+    ...heldUrns.map(([urn]) => urn),
+    'URN:LEX:BR:FEDERAL:LEI:2018-08-14;13709',
+    'urn:lex:br:federal:LEI:2018-08-14;13709',
+    'Urn:Lex:Br:Camara.Deputados:Resolucao:1991-09-25;9',
+  ]);
+  expect(results.map(({ status, norm }) => [status, norm?.id])).toEqual([
+    ['found', '559394'],
+    ['found', '27457364'],
+    ['found', '593763'],
+    ['found', '43296718'],
+    ['found', '36663973'],
+    ['found', '27457334'],
+    ['found', '27457334'],
+    ['found', '27457334'],
+    ['found', '559394'],
+  ]);
+  expect(results.slice(-3).map(({ parsed }) => parsed)).toEqual([
+    { kind: 'urn', urn: 'urn:lex:br:federal:lei:2018-08-14;13709', outside: false },
+    { kind: 'urn', urn: 'urn:lex:br:federal:lei:2018-08-14;13709', outside: false },
+    { kind: 'urn', urn: 'urn:lex:br:camara.deputados:resolucao:1991-09-25;9', outside: false },
+  ]);
+  expect(fetchMock.mock.calls.map(([url]) => url.href)).toEqual(
+    heldUrns.map(([urn]) => senadoUrn(urn)),
+  );
+});
+
+it('routes mixed-case federal URNs through the norm, text and change tools', async () => {
+  const fetchMock = network(heldRoutes);
+  const tools = {
+    ...(await import('@/mcp-server/tools/definitions/get-norm.tool.js')),
+    ...(await import('@/mcp-server/tools/definitions/get-text.tool.js')),
+    ...(await import('@/mcp-server/tools/definitions/get-changes.tool.js')),
+  };
+  const norm = await runToolContract(tools.getNorm, {
+    norm: 'Urn:Lex:Br:Camara.Deputados:Resolucao:1991-09-25;9',
+  });
+  expect(norm.structuredContent).toMatchObject({
+    found: true,
+    norm: { id: '559394' },
+    urn: 'urn:lex:br:camara.deputados:resolucao:1991-09-25;9',
+  });
+  const changes = await runToolContract(tools.getChanges, {
+    norm: 'URN:LEX:BR:PRESIDENTE.REPUBLICA:MENSAGEM.VETO.PARCIAL:2018-08-14;451',
+  });
+  expect(changes.structuredContent).toMatchObject({ found: true, norm_id: '27457364' });
+  const text = await runToolContract(tools.getText, {
+    norm: 'urn:lex:br:senado.federal;presidente,camara.deputados;presidente:ato.conjunto:2019-09-26;1',
+  });
+  expect(text.structuredContent).toMatchObject({ found: true, norm_id: '36663973' });
+  expect(fetchMock.mock.calls.map(([url]) => url.href).slice(0, 3)).toEqual([
+    senadoUrn('urn:lex:br:camara.deputados:resolucao:1991-09-25;9'),
+    senadoUrn('urn:lex:br:presidente.republica:mensagem.veto.parcial:2018-08-14;451'),
+    senadoUrn(
+      'urn:lex:br:senado.federal;presidente,camara.deputados;presidente:ato.conjunto:2019-09-26;1',
+    ),
+  ]);
+});
+
+it('returns the paged LexML record of a federal URN Senado does not hold from brlaw_get_norm', async () => {
+  const fetchMock = network({
+    [senadoUrn(bill)]: senadoMiss,
+    [lexmlUrn(bill)]: () => new Response(billFicha),
+  });
+  const { getNorm } = await import('@/mcp-server/tools/definitions/get-norm.tool.js');
+  const result = await runToolContract(getNorm, {
+    norm: bill.toUpperCase(),
+    lexml_doctrine_limit: 1,
+  });
+  expect(result.isError).not.toBe(true);
+  expect(result.structuredContent).toMatchObject({
+    found: false,
+    reason: 'outside_base',
+    metadata_only: true,
+    truncated: false,
+    parsed: { kind: 'urn', urn: bill, outside: false },
+    lexml: { status: 'available', urn: bill, doctrine: { rows: [], total: 0, offset: 0 } },
+  });
+  expect(fetchMock.mock.calls.map(([url]) => url.href)).toEqual([senadoUrn(bill), lexmlUrn(bill)]);
+});
+
+it('answers a state URN in any letter case from LexML alone', async () => {
+  const fetchMock = network({ [lexmlUrn(state)]: () => new Response(stateFicha) });
+  const { results } = await lookup([state, state.toUpperCase()]);
+  expect(results).toMatchObject([
+    {
+      status: 'outside_base',
+      metadata_only: true,
+      parsed: { kind: 'urn', urn: state, outside: true },
+      lexml: {
+        status: 'available',
+        urn: state,
+        fields: expect.arrayContaining([{ label: 'Localidade', value: 'São Paulo', links: [] }]),
+      },
+    },
+    { status: 'outside_base', parsed: { urn: state }, lexml: { status: 'available' } },
+  ]);
+  expect(fetchMock.mock.calls.map(([url]) => url.href)).toEqual([lexmlUrn(state)]);
+});
+
+it('refuses expression, manifestation, partition and reserved separators before any request', async () => {
+  const fetchMock = network({});
+  const refused = [
+    'urn:lex:br:federal:lei:2018-08-14;13709@2020-01-01',
+    'urn:lex:br:federal:lei:2018-08-14;13709$pdf',
+    'urn:lex:br:federal:lei:2018-08-14;13709~art5',
+    'urn:lex:br:federal:lei:2018-08-14;13709!',
+    'URN:LEX:BR:FEDERAL:LEI:2018-08-14;13709@2020-01-01',
+  ];
+  const { results } = await lookup(refused);
+  expect(results.map(({ status, reason }) => [status, reason])).toEqual(
+    refused.map(() => ['not_found', 'invalid_urn']),
+  );
+  expect(fetchMock).not.toHaveBeenCalled();
+});
+
+const urnMiss = {
+  status: 'not_found',
+  reason: 'not_found',
+  guidance:
+    'Neither Senado nor LexML holds this URN. Check its authority, type, date and number, or search with brlaw_search_norms.',
+} as const;
+
+it.each([
+  [
+    'a ficha',
+    bill,
+    () => new Response(billFicha),
+    { status: 'outside_base', reason: 'outside_base', lexml: { status: 'available', urn: bill } },
+  ],
+  [
+    'the not-found page',
+    fabricated,
+    () => new Response(missPage),
+    { ...urnMiss, lexml: { status: 'not_found', urn: fabricated } },
+  ],
+  [
+    'HTTP 404',
+    fabricated,
+    () => new Response(null, { status: 404 }),
+    { ...urnMiss, lexml: { status: 'not_found' } },
+  ],
+  [
+    'HTTP 403',
+    fabricated,
+    () => new Response(null, { status: 403 }),
+    {
+      status: 'outside_base',
+      reason: 'outside_base',
+      lexml: { status: 'unavailable', reason: 'upstream_http_error' },
+    },
+  ],
+  [
+    'HTTP 500',
+    fabricated,
+    () => new Response(null, { status: 500 }),
+    {
+      status: 'outside_base',
+      reason: 'outside_base',
+      lexml: { status: 'unavailable', reason: 'upstream_unavailable' },
+    },
+  ],
+  [
+    'HTTP 504',
+    fabricated,
+    () => new Response(null, { status: 504 }),
+    {
+      status: 'outside_base',
+      reason: 'outside_base',
+      lexml: { status: 'unavailable', reason: 'upstream_timeout' },
+    },
+  ],
+] as const)('reports LexML %s after a Senado miss', async (_case, urn, lexml, expected) => {
+  const fetchMock = network({ [senadoUrn(urn)]: senadoMiss, [lexmlUrn(urn)]: lexml });
+  const [result] = (await lookup([urn])).results;
+  expect(result).toMatchObject({ input: urn, found: false, ...expected });
+  expect(result?.metadata_only).toBe(expected.status === 'outside_base' ? true : undefined);
+  expect(fetchMock.mock.calls.map(([url]) => url.href)).toEqual([senadoUrn(urn), lexmlUrn(urn)]);
+});
+
+/**
+ * Replace transport timers with signals that expire only on demand; `expire` fires the first of a
+ * length. `onCreate` sees each timer's length as it starts.
+ */
+function manualTimers(onCreate?: (ms: number) => void) {
+  const timers: { ms: number; controller: AbortController }[] = [];
+  vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
+    const controller = new AbortController();
+    timers.push({ ms, controller });
+    onCreate?.(ms);
+    return controller.signal;
+  });
+  return (ms: number) =>
+    timers
+      .find((timer) => timer.ms === ms)
+      ?.controller.abort(new DOMException('The operation timed out.', 'TimeoutError'));
+}
+
+/** A body that stays open until the request signal aborts, as fetch does for a stalled stream. */
+function stalled(started: PromiseWithResolvers<void>) {
+  return (init?: RequestInit) => {
+    started.resolve();
+    return new Response(
+      new ReadableStream({
+        start(controller) {
+          init?.signal?.addEventListener('abort', () => controller.error(init.signal?.reason), {
+            once: true,
+          });
+        },
+      }),
+    );
+  };
+}
+
+it('ends a stalled LexML fallback at the 20 s lookup deadline', async () => {
+  // The lookup deadline is the first 20 s timer: it starts before Senado's own 20 s request budget.
+  const expire = manualTimers();
+  const started = Promise.withResolvers<void>();
+  network({ [senadoUrn(bill)]: senadoMiss, [lexmlUrn(bill)]: stalled(started) });
+  const pending = lookup([bill]);
+  await started.promise;
+  expire(20_000);
+  expect((await pending).results[0]).toMatchObject({
+    status: 'outside_base',
+    metadata_only: true,
+    lexml: { status: 'unavailable', reason: 'upstream_timeout', urn: bill },
+  });
+});
+
+it('charges Senado’s response time to the same lookup deadline', async () => {
+  const expire = manualTimers();
+  const fetchMock = network({
+    [senadoUrn(bill)]: () => {
+      expire(20_000);
+      return senadoMiss();
+    },
+    [lexmlUrn(bill)]: () => new Response(billFicha),
+  });
+  expect((await lookup([bill])).results[0]).toMatchObject({
+    status: 'outside_base',
+    lexml: { status: 'unavailable', reason: 'upstream_timeout' },
+  });
+  expect(fetchMock.mock.calls.map(([url]) => url.href)).toEqual([senadoUrn(bill)]);
+});
+
+it('propagates caller cancellation from the LexML fallback', async () => {
+  manualTimers();
+  const controller = new AbortController();
+  const fetchMock = network({
+    [senadoUrn(fabricated)]: senadoMiss,
+    [lexmlUrn(fabricated)]: () => {
+      controller.abort();
+      return Promise.reject(controller.signal.reason);
+    },
+  });
+  const result = await runToolContract(
+    lookupCitation,
+    { citations: [fabricated, state] },
+    { context: { signal: controller.signal } },
+  );
+  expect(result.isError).toBe(true);
+  expect(result.structuredContent).toMatchObject({
+    error: { code: JsonRpcErrorCode.RequestCancelled },
+  });
+  expect(fetchMock.mock.calls.map(([url]) => url.href)).toEqual([
+    senadoUrn(fabricated),
+    lexmlUrn(fabricated),
+  ]);
+});
+
+/** brlaw_lookup_citation's deadline for the whole call. */
+const callDeadlineMs = 45_000;
+const stateLaw = (number: number) => `urn:lex:br;sao.paulo:estadual:lei:2011-12-26;${number}`;
+
+/**
+ * Freeze the transport clock so LexML's 5 s spacing makes the second LexML request wait, and run
+ * `onWait` while that wait is pending. LexML's 6.5 s request budget starts in the same synchronous
+ * run that enters the wait, so a microtask queued then runs once the wait is pending.
+ */
+function onSecondLexmlWait(onWait: (expire: (ms: number) => void) => void) {
+  vi.mocked(performance.now).mockReturnValue(1_000_000);
+  let budgets = 0;
+  const expire = manualTimers((ms) => {
+    if (ms === 6_500 && ++budgets === 2) queueMicrotask(() => onWait(expire));
+  });
+  return expire;
+}
+
+it('defers the input waiting on LexML spacing when the call deadline expires, in input order', async () => {
+  onSecondLexmlWait((expire) => expire(callDeadlineMs));
+  const fetchMock = network({ [lexmlUrn(state)]: () => new Response(stateFicha) });
+  const inputs = [
+    state,
+    stateLaw(14663),
+    ...Array.from({ length: 23 }, (_, index) => `Lei ${index + 1}/2018`),
+    'after the first 25',
+  ];
+  const { results, unprocessed } = await lookup(inputs);
+  expect(results.map(({ input, status }) => [input, status])).toEqual([[state, 'outside_base']]);
+  expect(unprocessed).toEqual(inputs.slice(1));
+  expect(fetchMock.mock.calls.map(([url]) => url.href)).toEqual([lexmlUrn(state)]);
+});
+
+it('keeps the rows after a Senado timeout until the call deadline defers the rest', async () => {
+  onSecondLexmlWait((expire) => expire(callDeadlineMs));
+  const timedOut = `${api}LEI/101/2018.json`;
+  const fetchMock = network({
+    [timedOut]: () => new Response(null, { status: 504, headers: { 'retry-after': '20' } }),
+    [lexmlUrn(state)]: () => new Response(stateFicha),
+  });
+  const inputs = ['Lei 101/2018', 'Lei 102/2018', state, stateLaw(14663), 'Lei 13709/2018'];
+  const { results, unprocessed } = await lookup(inputs);
+  expect(results.map(({ status, reason }) => [status, reason])).toEqual([
+    ['unavailable', 'upstream_timeout'],
+    ['unavailable', 'upstream_timeout'],
+    ['outside_base', 'outside_base'],
+  ]);
+  expect(unprocessed).toEqual(inputs.slice(3));
+  expect(fetchMock.mock.calls.map(([url]) => url.href)).toEqual([timedOut, lexmlUrn(state)]);
+});
+
+it('defers an input whose Senado request is in flight when the call deadline expires', async () => {
+  const expire = manualTimers();
+  const started = Promise.withResolvers<void>();
+  const good = `${api}LEI/13709/2018.json`;
+  const slow = `${api}LEI/101/2018.json`;
+  const fetchMock = network({ [good]: () => detail(lgpd.id, identity), [slow]: stalled(started) });
+  const inputs = ['Lei 13709/2018', 'Lei 101/2018', 'Lei 102/2018'];
+  const pending = lookup(inputs);
+  await started.promise;
+  expire(callDeadlineMs);
+  const { results, unprocessed } = await pending;
+  expect(results.map(({ status, norm }) => [status, norm?.id])).toEqual([['found', lgpd.id]]);
+  expect(unprocessed).toEqual(inputs.slice(1));
+  expect(fetchMock.mock.calls.map(([url]) => url.href)).toEqual([good, slow]);
+});
+
+it('defers a LexML fallback in flight when the call deadline expires instead of reporting a timeout', async () => {
+  const expire = manualTimers();
+  const started = Promise.withResolvers<void>();
+  const fetchMock = network({ [senadoUrn(bill)]: senadoMiss, [lexmlUrn(bill)]: stalled(started) });
+  const pending = lookup([bill, state]);
+  await started.promise;
+  expire(callDeadlineMs);
+  expect(await pending).toEqual({ results: [], unprocessed: [bill, state] });
+  expect(fetchMock.mock.calls.map(([url]) => url.href)).toEqual([senadoUrn(bill), lexmlUrn(bill)]);
+});
+
+it.each([
+  ['alone', false],
+  ['after the call deadline', true],
+])(
+  'propagates caller cancellation during a LexML spacing wait %s',
+  async (_case, deadlineFirst) => {
+    const controller = new AbortController();
+    onSecondLexmlWait((expire) => {
+      if (deadlineFirst) expire(callDeadlineMs);
+      controller.abort();
+    });
+    const fetchMock = network({ [lexmlUrn(state)]: () => new Response(stateFicha) });
+    const result = await runToolContract(
+      lookupCitation,
+      { citations: [state, stateLaw(14663)] },
+      { context: { signal: controller.signal } },
+    );
+    expect(result.isError).toBe(true);
+    expect(result.structuredContent).toMatchObject({
+      error: { code: JsonRpcErrorCode.RequestCancelled },
+    });
+    expect(fetchMock.mock.calls.map(([url]) => url.href)).toEqual([lexmlUrn(state)]);
+  },
+);
+
+const urnShapes: Record<string, (length: number) => string> = {
+  'long digit run': (n) => `urn:lex:br:federal:lei:2018-08-14;${'1'.repeat(n)}`,
+  'invalid final separator': (n) => `urn:lex:br:federal:${'a.'.repeat(n / 2)}@`,
+  'separator run': (n) => `urn:lex:br:federal:${'a;b,'.repeat(n / 4)}c`,
+  'upper-case': (n) => `URN:LEX:BR:FEDERAL:${'AB.'.repeat(n / 3)}`,
+  'one long line': (n) => `urn:lex:br:${'§1 x'.repeat(n / 4)}\ny`,
+  'line breaks throughout': (n) => `urn:lex:br:x${'  \r\n'.repeat(n / 4)}y`,
+};
+
+it.each(Object.entries(urnShapes))(
+  'parses a %s URN in time linear in its length',
+  { timeout: 0 },
+  async (_shape, make) => {
+    const { parseRequest } = await import('@/domain/citations/resolve.js');
+    const time = (length: number) => {
+      const selector = make(length);
+      return cpuPerCallMicros(() => parseRequest(selector, false));
+    };
+    // Doubling with a bound at each size stops a quadratic by 40k instead of waiting on 320k.
+    expectLinearGrowth(time, 5_000);
+  },
+);

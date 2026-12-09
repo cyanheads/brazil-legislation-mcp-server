@@ -113,7 +113,9 @@ export const getText = tool('brlaw_get_text', {
                         'Recorded change affecting a provision’s text, placement or force.',
                       ),
                   )
-                  .describe('Provision-level actions recorded for this act.'),
+                  .describe(
+                    'Provision-level actions recorded for this act. Empty for an act recorded against the whole norm, such as a revocation or restoration in full.',
+                  ),
               })
               .describe('One related act recorded after the served text date.'),
           )
@@ -124,10 +126,33 @@ export const getText = tool('brlaw_get_text', {
       })
       .optional()
       .describe('Later recorded changes, or the reason comparison is unavailable.'),
+    norm_revocation: datedAct
+      .extend({
+        date: z
+          .string()
+          .optional()
+          .describe(
+            'Recorded publication date, or signature date when publication date is absent. Omitted when Senado records neither.',
+          ),
+        date_basis: z
+          .enum(['publication', 'signature', 'unknown'])
+          .describe('Which recorded date supports date, or unknown when the act is undated.'),
+        kind: z.string().describe('Exact Portuguese relation kind recorded by Senado.'),
+        note: z
+          .string()
+          .optional()
+          .describe(
+            'Portuguese note on the revocation when recorded, such as a later effective date.',
+          ),
+      })
+      .optional()
+      .describe(
+        'Act Senado records as revoking the whole norm permanently or by consolidation, whatever the source date. Absent when none is recorded, or when a restoration dated on or after it, or undated, cancels it. Provisional, conditional and partial revocations are not counted, so absence does not show the norm in force.',
+      ),
     notices: z
       .array(z.string())
       .optional()
-      .describe('Source, translation, and republication notices.'),
+      .describe('Source, translation, republication and revocation-in-full notices.'),
     markdown: z
       .string()
       .optional()
@@ -161,12 +186,14 @@ export const getText = tool('brlaw_get_text', {
             input: z.string().describe('Section ID or provision address from the request.'),
             status: z
               .enum(['found', 'revoked', 'not_found', 'ambiguous'])
-              .describe('Outcome for this section or provision.'),
+              .describe(
+                'Outcome for this section or provision, judged on the current text with or without include_superseded.',
+              ),
             markdown: z
               .string()
               .optional()
               .describe(
-                'Selected official text as Markdown, or a surviving publisher note for a revoked provision.',
+                'Selected official text as Markdown, or a surviving publisher note for a revoked provision. With include_superseded, a revoked or not_found provision also carries its struck wording.',
               ),
             same_as_selection: z
               .int()
@@ -179,7 +206,9 @@ export const getText = tool('brlaw_get_text', {
             reason: z
               .string()
               .optional()
-              .describe('Explanation of missing text or explicit revocation.'),
+              .describe(
+                'Explanation of missing text or explicit revocation, including when only struck wording remains.',
+              ),
             candidates: z
               .array(z.string())
               .optional()
@@ -187,7 +216,7 @@ export const getText = tool('brlaw_get_text', {
             revoking_act: datedAct
               .optional()
               .describe(
-                'Recorded act explicitly revoking the provision before or on the source date.',
+                'On a revoked selection, the recorded act revoking the provision on or before the source date, or else the act revoking the whole norm. Printed active wording stays found without it; check norm_revocation.',
               ),
             later_changes: z
               .array(
@@ -206,7 +235,7 @@ export const getText = tool('brlaw_get_text', {
               )
               .optional()
               .describe(
-                'Later recorded changes for a provision whose scope and source date are known.',
+                'Later recorded changes for a provision whose scope and source date are known. Whole-norm acts are listed in acts_after_source, not here.',
               ),
           })
           .describe('Outcome and evidence for one requested section or provision.'),

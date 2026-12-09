@@ -136,7 +136,7 @@ export const listReference = tool('brlaw_list_reference', {
         snapshot,
         overview: {
           scope:
-            'Federal norms in the Senado base, including selective STF constitutional-review rulings. State and municipal coverage is limited to exact LexML metadata. LexML search is unavailable.',
+            'Federal norms in the Senado base, including selective STF constitutional-review rulings. State and municipal coverage, and federal norms Senado lacks, is limited to exact LexML metadata. LexML search is unavailable.',
           coverage,
           types: ref.types.length,
           publications: ref.publications.length,

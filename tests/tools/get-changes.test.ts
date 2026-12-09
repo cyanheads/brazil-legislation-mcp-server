@@ -69,9 +69,9 @@ afterEach(async () => {
   vi.unstubAllEnvs();
 });
 
-function network(record: unknown = fixture) {
+function network(record: unknown = fixture, norm = id) {
   const fetch = vi.fn((url: URL) => {
-    if (url.href !== `https://legis.senado.leg.br/dadosabertos/legislacao/${id}.json`)
+    if (url.href !== `https://legis.senado.leg.br/dadosabertos/legislacao/${norm}.json`)
       throw new Error(`Unexpected URL: ${url.href}`);
     return Response.json({ DetalheDocumento: { documentos: { documento: record } } });
   });
@@ -308,6 +308,243 @@ it('scopes incoming changes by component and namespace before grouping and class
     rows: [],
     total: 0,
     unclassified_count: 0,
+  });
+});
+
+/** Senado detail for the Código Penal, trimmed to the acts that inserted Arts. 359-L to 359-N. */
+const insertionVides = [
+  {
+    codnormaposterior: '34803754',
+    datAssinatura: '01/09/2021',
+    nomeNormaPosterior: 'Lei nº 14.197 de 01/09/2021',
+    comentario: 'Declaração de Alteração Permanente',
+    itens: {
+      item: [
+        { dispositivo: 'Art. 359-L, caput ', comentario: 'Acréscimo' },
+        { dispositivo: 'Art. 359-L, Pena  ', comentario: 'Acréscimo' },
+        { dispositivo: 'Art. 359-M, caput ', comentario: 'Acréscimo' },
+        { dispositivo: 'Art. 359-M, Pena  ', comentario: 'Acréscimo' },
+        { dispositivo: 'Art. 359-N, caput ', comentario: 'Acréscimo' },
+        { dispositivo: 'Art. 359-N, Pena  ', comentario: 'Acréscimo' },
+      ],
+    },
+  },
+  {
+    codnormaposterior: '43271992',
+    datAssinatura: '08/05/2026',
+    nomeNormaPosterior: 'Lei nº 15.402 de 08/05/2026',
+    comentario: 'Declaração de Alteração Permanente',
+    itens: {
+      item: [
+        { dispositivo: 'Art. 359-M-A, caput ', comentario: 'Acréscimo' },
+        { dispositivo: 'Art. 359-M-B, caput ', comentario: 'Acréscimo' },
+      ],
+    },
+  },
+];
+const codigoPenal = (vides: typeof insertionVides) => ({
+  id: '527942',
+  identificacao: {
+    tipo: 'DEL',
+    descricao: 'Decreto-Lei',
+    numero: '2848',
+    norma: 'DEL-2848-1940-12-07',
+    normaNome: 'Decreto-Lei nº 2.848 de 07/12/1940',
+    dataassinatura: '07/12/1940',
+  },
+  vides: { vide: vides },
+});
+
+it.each([
+  ['in source order', insertionVides],
+  [
+    'reversed',
+    insertionVides
+      .map((vide) => ({ ...vide, itens: { item: [...vide.itens.item].reverse() } }))
+      .reverse(),
+  ],
+])('places chained article insertions under their own articles %s', async (_order, vides) => {
+  network(codigoPenal(vides), '527942');
+  expect(await call({ norm: '527942, Art. 359-M-A' })).toMatchObject({
+    norm_id: '527942',
+    provision: 'Art. 359-M-A',
+    total: 1,
+    rows: [
+      {
+        act_id: '43271992',
+        act_name: 'Lei nº 15.402 de 08/05/2026',
+        items: [{ address: 'Art. 359-M-A, caput', action: 'Acréscimo' }],
+      },
+    ],
+  });
+  expect(await call({ norm: '527942, Art. 359-M', view: 'by_article' })).toMatchObject({
+    provision: 'Art. 359-M',
+    total: 2,
+    rows: [
+      { address: 'Art. 359-M, caput', acts: [{ act_id: '34803754' }] },
+      {
+        address: 'Art. 359-M, pena',
+        acts: [{ act_id: '34803754', items: [{ senado_address: 'Art. 359-M, Pena  ' }] }],
+      },
+    ],
+  });
+});
+
+/** Código Penal detail (Senado 527942, trimmed): the acts recorded against Art. 180. */
+const receptacaoVides = [
+  {
+    codnormaposterior: '43212112',
+    datAssinatura: '30/04/2026',
+    nomeNormaPosterior: 'Lei nº 15.397 de 30/04/2026',
+    comentario: 'Declaração de Alteração Permanente',
+    itens: {
+      item: [
+        { dispositivo: 'Art. 171, § 5, apenas o Caput  ', comentario: 'Revogação' },
+        { dispositivo: 'Art. 180, Pena/Penalidade  ', comentario: 'Alteração' },
+        { dispositivo: 'Art. 180-A, caput ', comentario: 'Alteração' },
+        { dispositivo: 'Art. 180-A, Pena/Penalidade  ', comentario: 'Alteração' },
+      ],
+    },
+  },
+  {
+    codnormaposterior: '42931693',
+    datAssinatura: '24/03/2026',
+    nomeNormaPosterior: 'Lei nº 15.358 de 24/03/2026',
+    comentario: 'Declaração de Alteração Permanente',
+    itens: {
+      item: [
+        { dispositivo: 'Art. 180, § 5 ', comentario: 'Revogação' },
+        { dispositivo: 'Art. 180, § 8 ', comentario: 'Acréscimo' },
+      ],
+    },
+  },
+  {
+    codnormaposterior: '551302',
+    datAssinatura: '24/12/1996',
+    nomeNormaPosterior: 'Lei nº 9.426 de 24/12/1996',
+    comentario: 'Declaração de Alteração Permanente',
+    itens: {
+      item: [
+        { dispositivo: 'Art. 180 ', comentario: 'Alteração' },
+        { dispositivo: 'Art. 180, § 5 ', comentario: 'Alteração' },
+      ],
+    },
+  },
+];
+const reversedVides = (vides: typeof insertionVides) =>
+  vides.map((vide) => ({ ...vide, itens: { item: [...vide.itens.item].reverse() } })).reverse();
+const penalty = {
+  address: 'Art. 180, pena',
+  senado_address: 'Art. 180, Pena/Penalidade  ',
+  action: 'Alteração',
+  changes_text: true,
+};
+
+it.each([
+  ['in source order', receptacaoVides],
+  ['reversed', reversedVides(receptacaoVides)],
+])('places a penalty line under its article and caput only %s', async (_order, vides) => {
+  network(codigoPenal(vides), '527942');
+  const scoped = await call({ norm: '527942, Art. 180' });
+  expect(scoped).toMatchObject({ provision: 'Art. 180', total: 3, notices: [] });
+  expect(
+    scoped.rows?.map((row) => [
+      'act_id' in row && row.act_id,
+      'items' in row && row.items.map((item) => item.address).toSorted(),
+    ]),
+  ).toEqual([
+    ['43212112', ['Art. 180, pena']],
+    ['42931693', ['Art. 180, § 5º', 'Art. 180, § 8º']],
+    ['551302', ['Art. 180', 'Art. 180, § 5º']],
+  ]);
+  expect(scoped.rows?.[0]).toMatchObject({ items: [penalty] });
+  const byArticle = await call({ norm: '527942, Art. 180', view: 'by_article' });
+  expect(byArticle.rows?.map((row) => 'address' in row && row.address)).toEqual([
+    'Art. 180',
+    'Art. 180, § 5º',
+    'Art. 180, § 8º',
+    'Art. 180, pena',
+  ]);
+  expect(byArticle.rows?.at(-1)).toMatchObject({
+    norm_id: '527942',
+    acts: [{ act_id: '43212112', items: [penalty] }],
+  });
+  expect(await call({ norm: '527942, Art. 180, caput' })).toMatchObject({
+    total: 2,
+    rows: [
+      { act_id: '43212112', items: [penalty] },
+      { act_id: '551302', items: [{ address: 'Art. 180', scope: 'enclosing' }] },
+    ],
+  });
+  expect(await call({ norm: '527942, Art. 180, § 5º' })).toMatchObject({
+    total: 2,
+    rows: [{ act_id: '42931693' }, { act_id: '551302' }],
+  });
+});
+
+/** Constituição Federal detail (Senado 579494, trimmed): EC 131/2023 on Art. 12, § 4º. */
+const ec131 = {
+  codnormaposterior: '37686067',
+  datAssinatura: '03/10/2023',
+  nomeNormaPosterior: 'Emenda Constitucional nº 131 de 03/10/2023',
+  comentario: 'Declaração de Alteração Permanente',
+  itens: {
+    item: [
+      { dispositivo: 'Art. 12, § 4, Inciso 1 ', comentario: 'Alteração' },
+      { dispositivo: 'Art. 12, § 4, Inciso 2, apenas o Caput  ', comentario: 'Alteração' },
+      { dispositivo: 'Art. 12, § 4, Inciso 2, Alínea a ', comentario: 'Revogação' },
+      { dispositivo: 'Art. 12, § 4, Inciso 2, Alínea b ', comentario: 'Revogação' },
+      { dispositivo: 'Art. 12, § 5 ', comentario: 'Acréscimo' },
+    ],
+  },
+};
+const constitution = (vides: (typeof ec131)[]) => ({
+  id: '579494',
+  identificacao: {
+    tipo: 'CON-v',
+    descricao: 'Constituição Federal Vigente',
+    norma: 'CON-1988-10-05',
+    normaNome: 'Constituição da República Federativa do Brasil',
+    dataassinatura: '05/10/1988',
+  },
+  vides: { vide: vides },
+});
+const incisoCaput = {
+  address: 'Art. 12, § 4º, II, caput',
+  senado_address: 'Art. 12, § 4, Inciso 2, apenas o Caput  ',
+  action: 'Alteração',
+  changes_text: true,
+};
+
+it.each([
+  ['in source order', [ec131]],
+  ['reversed', reversedVides([ec131])],
+])('keeps the caput-only amendment of an inciso with its owner %s', async (_order, vides) => {
+  network(constitution(vides), '579494');
+  const norm = '579494, Art. 12, § 4º, II';
+  const scoped = await call({ norm });
+  expect(scoped).toMatchObject({ total: 1, notices: [], rows: [{ act_id: '37686067' }] });
+  const [row] = scoped.rows ?? [];
+  expect(row && 'items' in row && row.items.map((item) => item.address).toSorted()).toEqual([
+    'Art. 12, § 4º, II, alínea a',
+    'Art. 12, § 4º, II, alínea b',
+    'Art. 12, § 4º, II, caput',
+  ]);
+  expect(row).toMatchObject({ items: expect.arrayContaining([incisoCaput]) });
+  expect(await call({ norm, view: 'by_article' })).toMatchObject({
+    total: 3,
+    rows: [
+      { address: 'Art. 12, § 4º, II, alínea a' },
+      { address: 'Art. 12, § 4º, II, alínea b' },
+      { address: 'Art. 12, § 4º, II, caput', acts: [{ items: [incisoCaput] }] },
+    ],
+  });
+  expect(await call({ norm: `${norm}, caput` })).toMatchObject({
+    total: 1,
+    rows: [{ items: [incisoCaput] }],
+  });
+  expect(await call({ norm: `${norm}, alínea a` })).toMatchObject({
+    rows: [{ items: [{ address: 'Art. 12, § 4º, II, alínea a', action: 'Revogação' }] }],
   });
 });
 

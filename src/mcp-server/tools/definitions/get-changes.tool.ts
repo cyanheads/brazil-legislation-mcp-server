@@ -163,7 +163,7 @@ export const getChanges = tool('brlaw_get_changes', {
   ],
   input: z.object({
     norm: normInput.describe(
-      'Senado ID, exact LexML URN, Portuguese citation, or nickname such as LGPD. For changed_by, optionally append a single provision such as Art. 55.',
+      'Senado ID, work-level LexML URN (no @, $ or ~ suffix), Portuguese citation, or nickname such as LGPD. For changed_by, optionally append a single provision such as Art. 55.',
     ),
     direction: directionSchema
       .default('changed_by')

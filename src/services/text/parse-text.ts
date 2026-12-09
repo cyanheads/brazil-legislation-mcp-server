@@ -46,13 +46,40 @@ const headings: [number, RegExp][] = [
   [4, /^(?:se[cç][aã]o|section)\s+(?:[IVXLCDM]+|\d+|[uú]nica|unique)\b/i],
   [5, /^(?:subse[cç][aã]o|subsection|sous-section)\s+(?:[IVXLCDM]+|\d+|[uú]nica|unique)\b/i],
 ];
+/**
+ * Planalto can print one article number across inline elements (`Art. 5   7.`). Its digit runs join
+ * only when the last one ends at a label terminator, so wording that opens with a number keeps it.
+ */
+const splitArticleNumber = String.raw`\d+(?:\s+\d+)+(?=[º°o]|\.(?!\d)|[-‑–][A-Z])`;
+/**
+ * A printed article label: the printed text up to its terminator, spacing included. Inserted
+ * articles chain hyphen-adjacent suffixes (`Art. 359-M-A.`); a spaced dash opens the wording.
+ */
 const articleLabel = new RegExp(
-  String.raw`^(art(?:igo|icle)?\.?\s*${articleNumberPattern}(?:\s*[º°o])?(?:[-‑–][A-Z]+\b)?)(?=\s|[.:-]|$)`,
+  String.raw`^(art(?:igo|icle)?\.?\s*(?:${splitArticleNumber}|${articleNumberPattern})(?:\s*[º°o])?(?:[-‑–][A-Z]+\b)*)(?=\s|[.:-]|$)`,
   'i',
 );
 const quoteBlock = /^(?:p|div|li|h[1-6])$/;
 const signOff =
   /^[\p{L}][\p{L}.'’ -]*, \d{1,2}[º°o]? de \p{L}+ de \d{4}[;,] \d+[º°o]? da independência e \d+[º°o]? da república\b/iu;
+/**
+ * Note-only residue grammar: a lead, then only punctuation, publisher parentheticals (one nesting
+ * level), and the bare `Vigência`, `Vigência encerrada` and `Produção de efeito(s)` links. Stray
+ * parentheses come from strike tags split around a note. Loops are unrolled and every token starts
+ * on a character the separators exclude, so a failing line backtracks in linear time.
+ */
+const noteBody = String.raw`[^()]*(?:\([^()]*\)[^()]*)*`;
+const parenthetical = String.raw`\(${noteBody}\)`;
+const revocation = String.raw`(?:\(\s*revogad[oa]s?\b${noteBody}\)|revogad[oa]s?\b)`;
+const separators = String.raw`[\s.;:,)]*`;
+const residue = String.raw`${separators}(?:(?:${parenthetical}|vig[eê]ncia(?:\s+encerrada)?|produ[cç][aã]o\s+de\s+efeitos?)${separators})*$`;
+/** Active wording led by a revocation marker; a leading `Revogado o benefício, …` stays substantive. */
+const revocationOnly = new RegExp(String.raw`^[\s.;:,()]*${revocation}${residue}`, 'iu');
+/** Surviving text of struck wording: publisher notes such as `(Rejeitada)` or `(Vigência encerrada)`. */
+const notesOnly = new RegExp(
+  String.raw`^[\s.;:,()]*(?:${revocation}|${parenthetical})${residue}`,
+  'iu',
+);
 
 function isCentered(element: Cheerio<Element>): boolean {
   return (
@@ -143,6 +170,11 @@ function render(
   return inner;
 }
 
+/** The article a printed label addresses, with a number split across inline elements joined. */
+function printedArticle(printed: string): ProvisionComponent | undefined {
+  return parseProvision(printed.replace(/(?<=\d)\s+(?=\d)/g, ''))?.components[0];
+}
+
 function label(value: string): string | undefined {
   if (/^Article\s+(?:premier|1er)\b/i.test(value)) return 'Art. 1º';
   const article = articleLabel.exec(value);
@@ -185,15 +217,23 @@ export function parseSenadoText(html: string, url: string): ParsedText | undefin
 /** Remove ignored nodes from the parsed document, retaining struck text when historical is set. */
 export function parseText($: CheerioAPI, url: string, historical: boolean): ParsedText {
   $('body').find(ignored).remove();
-  /** Planalto sometimes uses blockquotes as indentation around real, locally anchored articles. */
+  /**
+   * Planalto sometimes uses blockquotes as indentation around real, locally anchored articles. Its
+   * anchors drop the suffix hyphen: Art. 55-A is `art55a`.
+   */
   const indentation = new Set<Element>();
+  // A paragraph can hold many anchors: read each paragraph's label once.
+  const labels = new Map<Element | undefined, string | undefined>();
   $('body blockquote a[name]').each((_, node) => {
     const anchor = $(node);
     const name = anchor.attr('name')?.toLowerCase();
     const paragraph = anchor.closest('p');
-    const printed = articleLabel.exec(compact(paragraph.text()))?.[1];
-    const number = printed && parseProvision(printed)?.components[0]?.value;
-    if (number && name === `art${number.toLowerCase()}`) {
+    const element = paragraph.get(0);
+    if (!labels.has(element))
+      labels.set(element, articleLabel.exec(compact(paragraph.text()))?.[1]);
+    const printed = labels.get(element);
+    const number = printed && printedArticle(printed)?.value;
+    if (number && name === `art${number.replaceAll('-', '').toLowerCase()}`) {
       for (const wrapper of paragraph.parents('blockquote').toArray()) indentation.add(wrapper);
     }
   });
@@ -231,7 +271,7 @@ export function parseText($: CheerioAPI, url: string, historical: boolean): Pars
     let component: ProvisionComponent | undefined;
     if (printed) {
       component = /^art/i.test(printed)
-        ? parseProvision(printed)?.components[0]
+        ? printedArticle(printed)
         : parseProvision(`Art. 1, ${printed}`)?.components[1];
     }
     if (adctHeading || group?.[0] === 0) {
@@ -262,14 +302,16 @@ export function parseText($: CheerioAPI, url: string, historical: boolean): Pars
       path = [...parents, { component, superseded }];
       if (superseded) item.superseded = true;
       if (struckLabel) {
-        if (!historical && /^\(.*\)\.?$/u.test(active)) {
+        if (notesOnly.test(active)) {
           item.noteOnly = true;
-          item.markdown = `${struckLabel}. ${item.markdown}`;
+          // Historical markup already prints the struck label; the current view needs it before the note.
+          if (!historical)
+            item.markdown = `${struckLabel}. ${item.markdown.replace(/^[\s.;:,]+/u, '')}`;
         }
       } else if (activeLabel) {
         const labelText = active.replace(/^§\s*/u, '§ ');
         const wording = labelText.slice(activeLabel.length).replace(/^[\s.:–—-]+/u, '');
-        if (/^\(revogad[oa]\b[^()]*\)\.?$/iu.test(wording)) item.noteOnly = true;
+        if (revocationOnly.test(wording)) item.noteOnly = true;
       }
       item.provision = formatProvision(
         path.map((part) => part.component),

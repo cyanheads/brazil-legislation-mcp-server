@@ -12,7 +12,7 @@
 
 <div align="center">
 
-[![Install in Claude Desktop](https://img.shields.io/badge/Install_in-Claude_Desktop-D97757?style=for-the-badge&logo=anthropic&logoColor=white)](https://github.com/cyanheads/brazil-legislation-mcp-server/releases/latest/download/brazil-legislation-mcp-server.mcpb) [![Install in Cursor](https://cursor.com/deeplink/mcp-install-dark.svg)](https://cursor.com/en/install-mcp?name=brazil-legislation-mcp-server&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsIkBjeWFuaGVhZHMvYnJhemlsLWxlZ2lzbGF0aW9uLW1jcC1zZXJ2ZXIiXX0=) [![Install in VS Code](https://img.shields.io/badge/VS_Code-Install_Server-0098FF?style=for-the-badge&logo=visualstudiocode&logoColor=white)](https://vscode.dev/redirect?url=vscode:mcp/install?%7B%22name%22%3A%22brazil-legislation-mcp-server%22%2C%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22%40cyanheads%2Fbrazil-legislation-mcp-server%22%5D%7D)
+[![Install in Claude Desktop](https://img.shields.io/badge/Install_in-Claude_Desktop-D97757?style=for-the-badge&logo=anthropic&logoColor=white)](https://github.com/cyanheads/brazil-legislation-mcp-server/releases/latest/download/brazil-legislation-mcp-server.mcpb) [![Install in Codex](https://img.shields.io/badge/Install_in-Codex-000000?style=for-the-badge&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyByb2xlPSJpbWciIHZpZXdCb3g9IjAgMCAyNCAyNCIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj48dGl0bGU%2BT3BlbkFJPC90aXRsZT48cGF0aCBmaWxsPSJ3aGl0ZSIgZD0iTTIyLjI4MTkgOS44MjExYTUuOTg0NyA1Ljk4NDcgMCAwIDAtLjUxNTctNC45MTA4IDYuMDQ2MiA2LjA0NjIgMCAwIDAtNi41MDk4LTIuOUE2LjA2NTEgNi4wNjUxIDAgMCAwIDQuOTgwNyA0LjE4MThhNS45ODQ3IDUuOTg0NyAwIDAgMC0zLjk5NzcgMi45IDYuMDQ2MiA2LjA0NjIgMCAwIDAgLjc0MjcgNy4wOTY2IDUuOTggNS45OCAwIDAgMCAuNTExIDQuOTEwNyA2LjA1MSA2LjA1MSAwIDAgMCA2LjUxNDYgMi45MDAxQTUuOTg0NyA1Ljk4NDcgMCAwIDAgMTMuMjU5OSAyNGE2LjA1NTcgNi4wNTU3IDAgMCAwIDUuNzcxOC00LjIwNTggNS45ODk0IDUuOTg5NCAwIDAgMCAzLjk5NzctMi45MDAxIDYuMDU1NyA2LjA1NTcgMCAwIDAtLjc0NzUtNy4wNzI5em0tOS4wMjIgMTIuNjA4MWE0LjQ3NTUgNC40NzU1IDAgMCAxLTIuODc2NC0xLjA0MDhsLjE0MTktLjA4MDQgNC43NzgzLTIuNzU4MmEuNzk0OC43OTQ4IDAgMCAwIC4zOTI3LS42ODEzdi02LjczNjlsMi4wMiAxLjE2ODZhLjA3MS4wNzEgMCAwIDEgLjAzOC4wNTJ2NS41ODI2YTQuNTA0IDQuNTA0IDAgMCAxLTQuNDk0NSA0LjQ5NDR6bS05LjY2MDctNC4xMjU0YTQuNDcwOCA0LjQ3MDggMCAwIDEtLjUzNDYtMy4wMTM3bC4xNDIuMDg1MiA0Ljc4MyAyLjc1ODJhLjc3MTIuNzcxMiAwIDAgMCAuNzgwNiAwbDUuODQyOC0zLjM2ODV2Mi4zMzI0YS4wODA0LjA4MDQgMCAwIDEtLjAzMzIuMDYxNUw5Ljc0IDE5Ljk1MDJhNC40OTkyIDQuNDk5MiAwIDAgMS02LjE0MDgtMS42NDY0ek0yLjM0MDggNy44OTU2YTQuNDg1IDQuNDg1IDAgMCAxIDIuMzY1NS0xLjk3MjhWMTEuNmEuNzY2NC43NjY0IDAgMCAwIC4zODc5LjY3NjVsNS44MTQ0IDMuMzU0My0yLjAyMDEgMS4xNjg1YS4wNzU3LjA3NTcgMCAwIDEtLjA3MSAwbC00LjgzMDMtMi43ODY1QTQuNTA0IDQuNTA0IDAgMCAxIDIuMzQwOCA3Ljg3MnptMTYuNTk2MyAzLjg1NThMMTMuMTAzOCA4LjM2NCAxNS4xMTkyIDcuMmEuMDc1Ny4wNzU3IDAgMCAxIC4wNzEgMGw0LjgzMDMgMi43OTEzYTQuNDk0NCA0LjQ5NDQgMCAwIDEtLjY3NjUgOC4xMDQydi01LjY3NzJhLjc5Ljc5IDAgMCAwLS40MDctLjY2N3ptMi4wMTA3LTMuMDIzMWwtLjE0Mi0uMDg1Mi00Ljc3MzUtMi43ODE4YS43NzU5Ljc3NTkgMCAwIDAtLjc4NTQgMEw5LjQwOSA5LjIyOTdWNi44OTc0YS4wNjYyLjA2NjIgMCAwIDEgLjAyODQtLjA2MTVsNC44MzAzLTIuNzg2NmE0LjQ5OTIgNC40OTkyIDAgMCAxIDYuNjgwMiA0LjY2ek04LjMwNjUgMTIuODYzbC0yLjAyLTEuMTYzOGEuMDgwNC4wODA0IDAgMCAxLS4wMzgtLjA1NjdWNi4wNzQyYTQuNDk5MiA0LjQ5OTIgMCAwIDEgNy4zNzU3LTMuNDUzN2wtLjE0Mi4wODA1TDguNzA0IDUuNDU5YS43OTQ4Ljc5NDggMCAwIDAtLjM5MjcuNjgxM3ptMS4wOTc2LTIuMzY1NGwyLjYwMi0xLjQ5OTggMi42MDY5IDEuNDk5OHYyLjk5OTRsLTIuNTk3NCAxLjQ5OTctMi42MDY3LTEuNDk5N1oiLz48L3N2Zz4%3D)](https://developers.openai.com/codex/mcp) [![Install in GitHub Copilot](https://img.shields.io/badge/Install_in-GitHub_Copilot-000000?style=for-the-badge&logo=githubcopilot&logoColor=white)](https://vscode.dev/redirect?url=vscode:mcp/install?%7B%22name%22%3A%22brazil-legislation-mcp-server%22%2C%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22%40cyanheads%2Fbrazil-legislation-mcp-server%22%5D%7D)
 
 [![Framework](https://img.shields.io/badge/Built%20on-@cyanheads/mcp--ts--core-67E8F9?style=flat-square)](https://www.npmjs.com/package/@cyanheads/mcp-ts-core)
 
@@ -28,14 +28,14 @@
 
 ## Overview
 
-Brazilian federal legislation from the Senado Federal's open-data catalog, which also records some STF constitutional-review rulings. Search summaries and nicknames, resolve a citation such as `Lei 13.709/2018` (LGPD), read consolidated or published text down to a single provision, and trace the acts that changed it. An exact state or municipal LexML URN returns bibliographic metadata. The sources need no API key; the server runs as a stdio process, a local Streamable HTTP server, or the public hosted endpoint above.
+Brazilian federal legislation from the Senado Federal's open-data catalog, which also records some STF constitutional-review rulings. Search summaries and nicknames, resolve a citation such as `Lei 13.709/2018` (LGPD), read consolidated or published text down to a single provision, and trace the acts that changed it. An exact LexML URN for a state or municipal norm, or for a federal norm Senado lacks, returns bibliographic metadata. The sources need no API key; the server runs as a stdio process, a local Streamable HTTP server, or the public hosted endpoint above.
 
 ### Tools
 
 | Tool | Description |
 |:---|:---|
 | `brlaw_search_norms` | Search Portuguese summaries and nicknames in the local index, or list one signature year live |
-| `brlaw_lookup_citation` | Resolve citations, nicknames, and LexML URNs, up to 25 per call, each with its own outcome |
+| `brlaw_lookup_citation` | Resolve citations, nicknames, and LexML URNs, up to 25 per call within 45 seconds, each with its own outcome |
 | `brlaw_get_norm` | Get a norm's summary, subject indexing, publications, text versions, and change counts, with optional LexML metadata |
 | `brlaw_get_text` | Read consolidated, as-published, or translated text, whole or by article or section, with its source and date |
 | `brlaw_get_changes` | Trace the later acts that changed a norm, or the earlier norms it changed, by act or by provision |
@@ -54,11 +54,11 @@ Brazilian federal legislation from the Senado Federal's open-data catalog, which
 
 ### `brlaw_lookup_citation` <sub>tool</sub>
 
-- Up to 25 `citations` per call, in input order; the rest come back in `unprocessed`. Takes typed citations (`Lei 13.709/2018`, `DL 2.848/40`, `ADI 6587`), nicknames, and LexML URNs, optionally followed by a provision address such as `art. 7º, I`
-- Each row's `status` is `found` (with `norm.id`, the Senado ID the other tools take), `ambiguous` (with `candidates`), `not_found`, `outside_base` (a state or municipal URN, LexML metadata only), or `unavailable`. After a Senado timeout, the remaining rows can still resolve from the index, cache, or LexML. Rows that need another live Senado request return `unavailable`
+- Up to 25 `citations` per call, in input order; the rest come back in `unprocessed`. One call settles within 45 seconds: inputs not resolved by then also come back in `unprocessed`, in order, for a follow-up call. LexML requests are spaced 5 seconds apart, so a call reaches about nine LexML-bound URNs. Takes typed citations (`Lei 13.709/2018`, `DL 2.848/40`, `ADI 6587`), nicknames, and LexML URNs, optionally followed by a provision address such as `art. 7º, I`. A URN matches in any case and echoes lowercase in `parsed.urn`. It names the work: a URN with an `@` expression, `$` manifestation, or `~` partition suffix is rejected with reason `invalid_urn`. A federal URN (`urn:lex:br:…`) goes to Senado, then to LexML when Senado lacks it, and is `not_found` with LexML's status when neither holds it. A state or municipal URN (`urn:lex:br;…`) goes to LexML only, and `parsed.outside` is true only for these
+- Each row's `status` is `found` (with `norm.id`, the Senado ID the other tools take), `ambiguous` (with `candidates`), `not_found`, `outside_base` (a state or municipal URN, or a federal URN Senado lacks that LexML did not report missing; read `lexml.status`: `available` carries the ficha, `unavailable` is a LexML failure to retry, and a state or municipal URN LexML does not hold shows `not_found`), or `unavailable`. After a Senado timeout, the remaining rows can still resolve from the index, cache, or LexML. Rows that need another live Senado request return `unavailable`
 - A completed index can answer typed citations and nicknames with dated coverage. Typed misses and built-in aliases without an indexed match can go live. Other nicknames require the index. Use `brlaw_get_norm` for current metadata
 - `Lei Federal nº 13.709/2018`, `Lei nº 8.078/1990 (CDC)`, `MP 2.200-2/2001`, and `art. 5º da Constituição Federal` are accepted. Submit one provision per citation
-- Numbered acts accept a signature year (`Lei nº 13.709, de 2018`) or a full date (`Decreto-Lei nº 5.452, de 1º de maio de 1943`). An article can use Portuguese thousands grouping, as in `Lei 10.406/2002, Art. 1.052`
+- Numbered acts accept a signature year (`Lei nº 13.709, de 2018`) or a full date (`Decreto-Lei nº 5.452, de 1º de maio de 1943`). An article can use Portuguese thousands grouping, as in `Lei 10.406/2002, Art. 1.052`. Chained inserted suffixes on article numbers, such as `Art. 359-M-A`, parse in selectors and citations; a paragraph or inciso takes one suffix. `Pena`, `Penalidade`, and `Infração` lines are recognized in addresses so change histories place them under their owner, but `brlaw_get_text` has no separate selection for them: select the owner or its `caput`, which includes the line. A component word after a hyphen (`Art. 5º - caput`) is a component, never a suffix
 - A nickname can carry a signature year to select one code, as in `art. 1.015 do CPC/2015` or `CC/2002, art. 186`. `CF` and `CRFB/88` select the Constitution. `art. 10 do ADCT` selects the standalone ADCT
 - Paste a Senado STF ruling title or cite a delegated law, Câmara or Congresso resolution, revision amendment, or veto message by name or type code. For a constitutional revision amendment, use the Senado code `EMR` or the citation alias `ECR`. `ADCT` resolves to the separate transitional provisions record (`604119`)
 - A bare Roman letter such as `c` is read as an inciso where an inciso can appear. Use `alínea c` or `c)` for the lettered subdivision, or use `II, c` when it follows an inciso
@@ -68,16 +68,18 @@ Brazilian federal legislation from the Senado Federal's open-data catalog, which
 ### `brlaw_get_norm` <sub>tool</sub>
 
 - `norm` takes a Senado ID, LexML URN, typed citation, or nickname. Returns the norm summary, `indexacao`, `classes`, `catalogo`, `publications`, `text_versions` (each `publication_id` selects an edition in `brlaw_get_text`), and a `changes_summary` count per relation kind
-- `include_lexml: true` adds the LexML record: the bill of origin and a doctrine table paged by `lexml_doctrine_limit` (default 10) and `lexml_doctrine_offset`, continued from `lexml.doctrine.next_offset`. A state or municipal URN returns `reason: "outside_base"` with its LexML record, paged the same way. A LexML failure returns `lexml.status: "unavailable"` without failing the call
+- `include_lexml: true` adds the LexML record: the bill of origin and a doctrine table paged by `lexml_doctrine_limit` (default 10) and `lexml_doctrine_offset`, continued from `lexml.doctrine.next_offset`. A state or municipal URN, or a federal URN Senado lacks that LexML did not report missing, returns `reason: "outside_base"` with its LexML result, paged the same way; `lexml.status` says whether LexML returned the record. A LexML failure returns `lexml.status: "unavailable"` without failing the call
 
 ---
 
 ### `brlaw_get_text` <sub>tool</sub>
 
-- Defaults to consolidated Portuguese text: the Senado compilation, then the Câmara compilation, then Planalto, then the original publication. `version: "as_published"`, an exact `publication_id`, or `language: "en"` / `"fr"` (Senado translations) selects another edition; `include_superseded` shows Planalto's struck text
+- Defaults to consolidated Portuguese text: the Senado compilation, then the Câmara compilation, then Planalto, then the original publication. `version: "as_published"`, an exact `publication_id`, or `language: "en"` / `"fr"` (Senado translations) selects another edition; `include_superseded` shows Planalto's struck text. Status and `revoking_act` come from the current text in both modes. With it, a revoked provision, or one printed only as a note, shows every struck instance and the surviving note in page order, and a provision with only struck wording and no revocation evidence is `not_found` with that markdown. When an unscoped address has struck wording in more than one scope, such as CF and ADCT, the reason asks for its scope
 - Select `articles` (the first 10 are processed, the rest returned in `remaining_articles`) or `sections`. `kind` is `whole`, `outline`, `selected`, or `unavailable`; text over 24,000 characters returns an outline whose section IDs go back in `sections` with the same edition. A repeated section ID returns `same_as_selection`, the one-based position of its first result
-- Each response names its `source`, `source_date`, and `source_date_basis`. `acts_after_source` lists later recorded acts affecting wording, placement or force, or reports `status: "unknown"` when the source has no comparable date
-- For a dated edition, a recognized article selection can carry `later_changes`, including evidence for a provision missing from that edition. An empty array means no later item matched the resolved scope. A missing article whose scope cannot be determined has no `later_changes` field. The recorded act and address identify what to check before quoting
+- Each response names its `source`, `source_date`, and `source_date_basis`. `acts_after_source` lists later recorded acts affecting wording, placement or force, or reports `status: "unknown"` when the source has no comparable date. A revocation in full later than the source, and a whole-norm restoration recorded beside one, join it with `provisions: []`
+- `norm_revocation` appears only when Senado records the norm revoked in full, permanently or by consolidation (the latest such revocation; a restoration dated on or after it, or undated, cancels it): `id`, `name`, `date`, `date_basis` (`publication`, `signature`, or `unknown`), `kind`, and `note`, with a notice naming the act and its recorded date. Provisional, conditional, with-reservation, partial, and contrary-provision revocations are not counted, so its absence does not show the norm in force; `brlaw_get_changes` lists every recorded relation
+- Printed active wording of a norm revoked in full stays `found`. A selection reads `revoked` from `norm_revocation`, with a reason naming the whole norm, only when all of these hold: the edition is dated consolidated Portuguese text; the provision has no active wording there but is printed as struck wording or a note, or has its own items recorded by the source date; the revocation is dated on or before the source date; and the provision's own items neither settle its status nor include one dated on or after it. An undated revocation never counts as of a date, and an address the norm never had stays `not_found`
+- For a dated edition, a recognized article selection can carry `later_changes`, including evidence for a provision missing from that edition. An empty array means no later provision-level item matched the resolved scope. An act recorded against the whole norm, such as a revocation in full, has no provision items: it appears only in `acts_after_source` and `norm_revocation`, so check those before treating the wording as unchanged. A missing article whose scope cannot be determined has no `later_changes` field. The recorded act and address identify what to check before quoting
 
 ---
 
@@ -85,14 +87,14 @@ Brazilian federal legislation from the Senado Federal's open-data catalog, which
 
 - `direction` is `changed_by` (default), `changes`, or `both`. `view` is `by_act` (default) or `by_article`. Append a provision to `norm` for incoming items at or below that address and items recorded on an enclosing provision. Items marked `scope: "enclosing"` point to a broader change to inspect. Outgoing addresses refer to provisions of the other norm
 - Filter by `relation_kinds`, `actions`, `act_classes` such as `stf_ruling`, and signature dates. Portuguese labels from `brlaw_list_reference` accept unambiguous case- and accent-insensitive spellings. Use the exact label when spellings collide
-- Rows carry the Portuguese relation label, notes, and affected provisions where Senado records them. Each provision item's `changes_text` flags recorded actions affecting wording, placement or force
+- Rows carry the Portuguese relation label, notes, and affected provisions where Senado records them. Each provision item's `changes_text` flags recorded actions affecting wording, placement or force. Penalty and infraction lines sit under their owner, and a `caput` selection includes them
 - `unclassified_count` counts related acts without enough evidence to classify, and `filter_may_exclude_unclassified` flags an `act_classes` filter that may drop them; add `unclassified` to keep them
 
 ---
 
 ### `brlaw_list_reference` <sub>tool</sub>
 
-- `topic: "overview"` (default) returns citation, URN, and provision examples, source credits, the actions included in dated change evidence, and index `coverage`. `types`, `publications`, `relations`, and `actions` page the Senado vocabularies, with `snapshot` naming whether they came from the bundle or a live refresh
+- `topic: "overview"` (default) returns citation, URN, and provision examples, source credits, the item actions included in dated change evidence (whole-norm revocation and restoration relation kinds count separately and are not in that list), and index `coverage`. `types`, `publications`, `relations`, and `actions` page the Senado vocabularies, with `snapshot` naming whether they came from the bundle or a live refresh
 - Supply `query` on a vocabulary topic to match a substring of its label, abbreviation, or code. For example, `{"topic":"types","query":"delegada"}` finds the type for a delegated law. Keep the same query when continuing a page
 - In citations, `ADC` is the STF action. In Senado type filters, `ADC` is Ato Declaratório and the STF action is `ADCon`
 
@@ -113,7 +115,7 @@ Agent-friendly output:
 - Provenance: text responses name `source`, `url`, `source_date`, `source_date_basis`, and `observed_at`; searches name `source` with `observed_at` or index `coverage`; vocabularies carry `snapshot`
 - Per-item outcomes: `brlaw_lookup_citation` rows and `brlaw_get_text` `selections` each carry a `status` with recovery detail, and a `norm` that doesn't resolve returns `found: false` with `reason` and `guidance` (plus `candidates` when ambiguous) instead of an error
 - Stable paging: list results take `limit` (default 25, clamped to 200 with a notice) and `offset`, and return `next_offset` with a `page_token`. A token that no longer matches the result set fails as `page_changed`; restart at offset 0
-- Uncertainty kept: a source without a comparable date reports `acts_after_source.status: "unknown"`, and every served text carries a notice that later recorded acts do not establish legal effect
+- Uncertainty kept: a source without a comparable date reports `acts_after_source.status: "unknown"`, a revocation in full without a date reports `norm_revocation.date_basis: "unknown"`, and every served text carries a notice that later recorded acts do not establish legal effect
 
 ## Getting started
 
@@ -158,10 +160,16 @@ Live detail and text reads use `legis.senado.leg.br`, `www.planalto.gov.br`, and
 | `MCP_SESSION_MODE` | HTTP session mode. | `stateless` |
 | `MCP_AUTH_MODE` | `none`, `jwt`, or `oauth`. | `none` |
 | `MCP_LOG_LEVEL` | Minimum log level. | `info` |
-| `MCP_USAGE_REPORTING` | Share aggregate tool-call counts, failure kinds and latency with the maintainer daily and at shutdown. Set `DO_NOT_TRACK=1` to disable or `MCP_USAGE_REPORTING_ENDPOINT` to redirect reports. | `false` |
 | `OTEL_ENABLED` | Enable [OpenTelemetry](https://github.com/cyanheads/mcp-ts-core/tree/main/docs/telemetry). | `false` |
+| `MCP_USAGE_REPORTING` | **Off unless set to `true`.** Opt in to a daily summary of tool-call counts, failure types, and latency, sent to the server's author. Never includes argument values, results, or error messages. Respects `DO_NOT_TRACK`. See [Usage reports](#usage-reports). | unset (off) |
 
 See [`.env.example`](./.env.example) for common framework overrides.
+
+### Usage reports
+
+Usage reports (telemetry) are **off by default**. Nothing is sent unless you set `MCP_USAGE_REPORTING=true`, and `DO_NOT_TRACK` is respected: any value other than `0`, `false`, `no`, or `off` keeps reports off.
+
+When on, the server sends a summary to `https://telemetry.cyanheads.com/v1/reports` once a day and at shutdown: tool-call counts, failure types, latency, the server and runtime versions, OS, and CPU architecture. It identifies the install only by a keyed hash of a random ID and never includes argument values, results, error messages, environment values, or hostnames. Set `MCP_USAGE_REPORTING_ENDPOINT` to use your own receiver. [Full report format](https://github.com/cyanheads/mcp-ts-core/blob/main/framework-skills/api-telemetry/SKILL.md#usage-reports).
 
 ## Running the server
 

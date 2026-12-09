@@ -1,19 +1,20 @@
 /** @fileoverview Resolves Brazilian legal citations and extracts trailing provision addresses. */
 import { tool, z } from '@cyanheads/mcp-ts-core';
-import { lookupCitations } from '../../../domain/citations/resolve.js';
+import { lookupCitations, lookupDeadlineMs } from '../../../domain/citations/resolve.js';
 import { normSummarySchema } from '../../../services/senado/types.js';
 import { annotations, fields, jsonContent, lexmlResult, missFields } from '../contracts.js';
 
+const deadlineSeconds = lookupDeadlineMs / 1_000;
+
 export const lookupCitation = tool('brlaw_lookup_citation', {
-  description:
-    'Resolve Portuguese legal citations, nicknames and LexML URNs in input order. Indexed summaries include coverage. Use the returned Senado ID and provision with brlaw_get_text. A non-federal URN can return LexML metadata only.',
+  description: `Resolve Portuguese legal citations, nicknames and LexML URNs in input order. Indexed summaries include coverage. Use the returned Senado ID and provision with brlaw_get_text. A state or municipal URN, or a federal URN Senado does not hold, returns outside_base with LexML's result: lexml.status is available with LexML metadata, not_found, or unavailable with a reason when LexML could not be read. A federal URN LexML also lacks is not_found. Inputs the ${deadlineSeconds}-second call deadline reaches before they resolve, and any after the first 25, return in unprocessed for a follow-up call.`,
   annotations,
   input: z.object({
     citations: z
       .array(z.string())
       .min(1)
       .describe(
-        'Citation strings such as Lei 13.709/2018, art. 7º, I, ADI 6587, art. 5º da CF, art. 10 do ADCT, or CPC/2015. Resolves the first 25 and lists any remaining inputs.',
+        `Citation strings such as Lei 13.709/2018, art. 7º, I, ADI 6587, art. 5º da CF, art. 10 do ADCT, or CPC/2015. Resolves up to the first 25 within the ${deadlineSeconds}-second call deadline and lists the rest in unprocessed.`,
       ),
   }),
   output: z.object({
@@ -74,7 +75,9 @@ export const lookupCitation = tool('brlaw_lookup_citation', {
       ),
     unprocessed: z
       .array(z.string())
-      .describe('Inputs after the first 25, preserved for a follow-up call.'),
+      .describe(
+        `Inputs this call did not resolve, in input order: those the ${deadlineSeconds}-second call deadline reached before or during their lookup, then any after the first 25. Submit them in a follow-up call.`,
+      ),
   }),
   handler: (input, ctx) => lookupCitations(input.citations, ctx.signal),
   format: jsonContent,

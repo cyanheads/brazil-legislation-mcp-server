@@ -13,7 +13,13 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function fakePublications(id: string, kind: string, description: string, updatedAt?: string) {
+function fakePublications(
+  id: string,
+  kind: string,
+  description: string,
+  updatedAt?: string,
+  otherRelations: object[] = [],
+) {
   vi.spyOn(performance, 'now').mockImplementation(() => (now += 250));
   const htmlUrl = `https://legis.senado.leg.br/norma/${id}/publicacao/25`;
   vi.stubGlobal(
@@ -52,13 +58,16 @@ function fakePublications(id: string, kind: string, description: string, updated
                 ],
               },
               vides: {
-                vide: {
-                  codnormaposterior: '27',
-                  nomeNormaPosterior: 'Lei nº 27 de 01/02/2020',
-                  datAssinatura: '01/02/2020',
-                  comentario: 'Declaração de Alteração Permanente',
-                  itens: { item: { dispositivo: 'Art. 2º', comentario: 'Revogação' } },
-                },
+                vide: [
+                  {
+                    codnormaposterior: '27',
+                    nomeNormaPosterior: 'Lei nº 27 de 01/02/2020',
+                    datAssinatura: '01/02/2020',
+                    comentario: 'Declaração de Alteração Permanente',
+                    itens: { item: { dispositivo: 'Art. 2º', comentario: 'Revogação' } },
+                  },
+                  ...otherRelations,
+                ],
               },
             },
           },
@@ -116,6 +125,30 @@ it('uses the recorded compilation timestamp as the comparison basis when availab
       { input: 'Art. 2º', status: 'revoked', revoking_act: { id: '27' }, later_changes: [] },
     ],
   });
+});
+
+it('reports an undated revocation in full without dating it or revoking a missing provision', async () => {
+  const id = '1500005';
+  const kind = 'Declaração de Revogação Permanente da Norma no Todo';
+  fakePublications(id, 'ATMVA', 'Compilação Monovigente', '2021-01-01T00:00:00Z', [
+    { codnormaposterior: '28', nomeNormaPosterior: 'Lei nº 28', comentario: kind, itens: null },
+  ]);
+  const revocation = { id: '28', name: 'Lei nº 28', date_basis: 'unknown', kind };
+  const result = await getBothSurfaces({ norm: id, articles: ['Art. 2º', 'Art. 3º', 'Art. 1º'] });
+  expect(result).toMatchObject({
+    kind: 'selected',
+    source_date: '2021-01-01',
+    acts_after_source: { status: 'known', acts: [] },
+    selections: [
+      { input: 'Art. 2º', status: 'revoked', revoking_act: { id: '27' } },
+      { input: 'Art. 3º', status: 'not_found' },
+      { input: 'Art. 1º', status: 'found' },
+    ],
+  });
+  expect(result).toHaveProperty('norm_revocation', revocation);
+  /** The norm-level record survives an edition that cannot be served. */
+  const unavailable = await getBothSurfaces({ norm: id, publication_id: '26' });
+  expect(unavailable).toMatchObject({ kind: 'unavailable', norm_revocation: revocation });
 });
 
 it('returns official and HTML links only for alternatives that have them', async () => {

@@ -155,6 +155,56 @@ it('resolves a grouped number on the family route and decodes singleton publicat
   ).rejects.toMatchObject(invalid);
 });
 
+it('reads a joint-authority URN exactly and refuses URNs outside the parser grammar without a request', async () => {
+  const urn =
+    'urn:lex:br:senado.federal;presidente,camara.deputados;presidente:ato.conjunto:2019-09-26;1';
+  fetchUpstream.mockResolvedValueOnce(
+    Response.json({
+      DetalheDocumento: {
+        documentos: {
+          documento: [
+            {
+              id: '36663973',
+              identificacao: {
+                tipo: 'ACL',
+                descricao:
+                  'Ato Conjunto do Presidente do Senado Federal e do Presidente da Câmara dos Deputados',
+                numero: '1',
+                norma: 'ACL-1-2019-09-26',
+                normaNome:
+                  'Ato Conjunto do Presidente do Senado Federal e do Presidente da Câmara dos Deputados nº 1 de 26/09/2019',
+                dataassinatura: '26/09/2019',
+                apelido: 'ACL-1-2019-09-26',
+                urlDocumento: `https://normas.leg.br/?urn=${urn}`,
+              },
+            },
+          ],
+        },
+      },
+    }),
+  );
+  await expect(detail({ kind: 'urn', urn }, signal)).resolves.toMatchObject([
+    { id: '36663973', type: 'ACL', urn },
+  ]);
+  expect(String(fetchUpstream.mock.calls[0]?.[0])).toBe(
+    'https://legis.senado.leg.br/dadosabertos/legislacao/urn.json?urn=urn%3Alex%3Abr%3Asenado.federal%3Bpresidente%2Ccamara.deputados%3Bpresidente%3Aato.conjunto%3A2019-09-26%3B1',
+  );
+  for (const refused of [
+    'URN:LEX:BR:FEDERAL:LEI:2018-08-14;13709',
+    'urn:lex:br;sao.paulo:estadual:lei:2011-12-26;14662',
+    'urn:lex:br:federal:lei:2018-08-14;13709@2020-01-01',
+    'urn:lex:br:federal:lei:2018-08-14;13709$pdf',
+    'urn:lex:br:federal:lei:2018-08-14;13709~art5',
+    'urn:lex:br:federal:lei:2018-08-14;13709!',
+    'urn:lex:br:federal+senado.federal:lei:2018-08-14;13709',
+  ]) {
+    await expect(detail({ kind: 'urn', urn: refused }, signal), refused).rejects.toMatchObject({
+      data: { reason: 'invalid_selector' },
+    });
+  }
+  expect(fetchUpstream).toHaveBeenCalledTimes(1);
+});
+
 it('uses upstream freshness, revalidates with ETag, and supports unconditional confirmation', async () => {
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
