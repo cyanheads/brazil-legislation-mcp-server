@@ -273,6 +273,90 @@ async function failure(
   return result;
 }
 
+it('routes bare queries only to matching annex histories after every filter', async () => {
+  const source = 'Anexo 1 Art. 337, § 3 ';
+  const address = 'ANEXO 1, Art. 337, § 3º';
+  network({
+    ...fixture,
+    vides: {
+      vide: {
+        ...fixture.vides.vide[0],
+        itens: {
+          item: [
+            { dispositivo: source, comentario: ordinary },
+            { dispositivo: 'Anexo 1 Art. 337, § 3, Inciso 2', comentario: ordinary },
+            { dispositivo: 'Anexo 2 Art. 337, § 5', comentario: 'Revogação' },
+            { dispositivo: 'Art. 337, § 5', comentario: ordinary },
+            { dispositivo: 'Anexo 3', comentario: ordinary },
+            { dispositivo: 'Anexo 2 Art. 645, § 1, apenas o Caput  ', comentario: ordinary },
+            { dispositivo: 'Anexo 2 Art. 645, § 1, Inciso 2 ', comentario: ordinary },
+          ],
+        },
+      },
+    },
+  });
+  const norm = `${id}, Art. 337, § 3`;
+  const selector = `${id}, ${address}`;
+  const bare = await call({ norm });
+  expect(bare).toMatchObject({ total: 0, notices: [expect.stringContaining(selector)] });
+  expect(bare.notices?.join()).not.toMatch(/ANEXO [23]/);
+  expect(await call({ norm, actions: [ordinary], offset: 5, limit: 201 })).toMatchObject({
+    total: 0,
+    rows: [],
+    notices: [
+      expect.stringContaining(selector),
+      expect.stringContaining('outside annexes'),
+      expect.stringContaining('maximum page size'),
+    ],
+  });
+  const exclusions: z.input<typeof tool.input>[] = [
+    { norm, actions: ['Revogação'] },
+    { norm, act_classes: ['law'] },
+    { norm, relation_kinds: ['Declaração de Alteração Permanente'] },
+    { norm, date_from: '2018-12-28' },
+    { norm, date_to: '2018-12-26' },
+  ];
+  for (const input of exclusions)
+    expect((await call(input)).notices?.join()).not.toContain('ANEXO');
+  expect(await call({ norm: selector })).toMatchObject({
+    provision: address,
+    notices: [],
+    rows: [{ items: [{ address, senado_address: source }, { address: `${address}, II` }] }],
+  });
+  expect(await call({ norm: `${id}, Anexo 1 Art. 337`, view: 'by_article' })).toMatchObject({
+    notices: [],
+    rows: [
+      { address, acts: [{ items: [{ senado_address: source }] }] },
+      { address: `${address}, II` },
+    ],
+  });
+  expect(await call({ norm: `Anexo 1 Art. 337, § 3, II do ${id}` })).toMatchObject({
+    rows: [{ items: [{ scope: 'enclosing', address }, { address: `${address}, II` }] }],
+  });
+  expect(await call({ norm: `${id}, Art. 337, § 5` })).toMatchObject({
+    rows: [{ items: [{ address: 'Art. 337, § 5º' }] }],
+    notices: [expect.stringContaining('ANEXO 2, Art. 337, § 5º')],
+  });
+  expect(await call({ norm: `${id}, Art. 337, caput` })).toMatchObject({ total: 0, notices: [] });
+  expect(await call({ norm: `${id}, Art. 337` })).toMatchObject({
+    notices: [
+      expect.stringContaining('ANEXO 1, Art. 337'),
+      expect.stringContaining('ANEXO 2, Art. 337'),
+    ],
+  });
+  expect(await call({ norm: `${id}, Texto principal, Art. 337` })).toMatchObject({
+    total: 1,
+    notices: [],
+  });
+  expect(await call({ norm: `${id}, Anexo 2 Art. 645, § 1, caput` })).toMatchObject({
+    rows: [{ items: [{ address: 'ANEXO 2, Art. 645, § 1º, caput' }] }],
+  });
+  expect(await call({ norm: `${id}, Anexo 2`, view: 'by_article' })).toMatchObject({
+    total: 3,
+    notices: [],
+  });
+});
+
 it('scopes incoming changes by component and namespace before grouping and classification', async () => {
   network();
   const article = await call({ norm: `${id}, art. 26`, view: 'by_article' });
@@ -289,7 +373,10 @@ it('scopes incoming changes by component and namespace before grouping and class
         ],
       },
     ],
-    notices: [expect.stringMatching(/whole-norm.*unplaced/i)],
+    notices: [
+      expect.stringMatching(/whole-norm.*unplaced/i),
+      expect.stringContaining(`${id}, ANEXO I, Art. 26`),
+    ],
   });
   expect(await call({ norm: `${id}, art. 55` })).toMatchObject({
     provision: 'Art. 55',

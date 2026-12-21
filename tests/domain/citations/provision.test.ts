@@ -3,6 +3,30 @@ import { expect, it } from 'vitest';
 import { parseProvision } from '@/domain/citations/provision.js';
 import { cpuPerCallMicros, expectLinearGrowth, fill } from '../../helpers/cpu-timing.js';
 
+it('keeps standalone annexes and rejects intervening prose', () => {
+  expect(parseProvision('Anexo 1 ')?.key).toBe('/annex:1');
+  expect(parseProvision('Anexo 1, Art. 337, § 3')?.key).toBe('ANEXO 1/article:337/paragraph:3');
+  expect(parseProvision('Anexo 1 texto Art. 337')).toBeUndefined();
+  expect(parseProvision('Anexo 1Art. 337')).toBeUndefined();
+  expect(parseProvision('CF Art. 337')).toBeUndefined();
+});
+
+it.each([
+  ['Anexo 1 Art. 337, § 3 ', 'ANEXO 1, Art. 337, § 3º'],
+  ['Anexo 1 Art. 644, Parágrafo Único ', 'ANEXO 1, Art. 644, Parágrafo único'],
+  ['Anexo 1 Art. 645, § 1, apenas o Caput  ', 'ANEXO 1, Art. 645, § 1º, caput'],
+  ['Anexo 1 Art. 645, § 1, Inciso 2 ', 'ANEXO 1, Art. 645, § 1º, II'],
+  ['Anexo 1 Art. 46, caput ', 'ANEXO 1, Art. 46, caput'],
+  ['Anexo 2 Art. 2 ', 'ANEXO 2, Art. 2º'],
+  ['Anexo  II\nArtigo 5-A', 'ANEXO II, Art. 5º-A'],
+  ['Annex A Article 4', 'ANEXO A, Art. 4º'],
+  ['Anexo Art. 4', 'ANEXO, Art. 4º'],
+])('round-trips the scoped key of %s', (label, address) => {
+  const parsed = parseProvision(label);
+  expect(parsed?.address).toBe(address);
+  expect(parsed?.key).toBe(parseProvision(address)?.key);
+});
+
 it('canonicalizes printed and Senado inciso dialects', () => {
   const expected = { address: 'Art. 26, § 1º, II', key: '/article:26/paragraph:1/inciso:2' };
   expect(parseProvision('Art. 26, § 1, Inciso 2')).toMatchObject(expected);
@@ -227,6 +251,13 @@ it('keeps a chained article distinct from its base article and its siblings', ()
 });
 
 it.each([
+  ['399211, ANEXO, Art. 337', { kind: 'id', id: '399211' }, 'ANEXO/article:337'],
+  ['399211, Annex I Article 337', { kind: 'id', id: '399211' }, 'ANEXO I/article:337'],
+  [
+    'Schedule A Art. 5 do Código Penal',
+    { kind: 'nickname', nickname: 'Código Penal' },
+    'ANEXO A/article:5',
+  ],
   ['527942, Art. 359-M-A', { kind: 'id', id: '527942' }, '/article:359-M-A'],
   [
     'Decreto-Lei 2.848/1940, art. 359-m-b',
@@ -238,7 +269,7 @@ it.each([
     { kind: 'nickname', nickname: 'Código Penal' },
     '/article:359-M-A',
   ],
-])('separates the chained provision from the norm in %s', async (selector, parsed, key) => {
+])('separates the provision from the norm in %s', async (selector, parsed, key) => {
   const { parseRequest } = await import('@/domain/citations/resolve.js');
   expect(parseRequest(selector, true)).toMatchObject({ parsed, provisionAddress: { key } });
 });
@@ -250,6 +281,8 @@ it.each([
  * absolute bound at 80k; the other shapes span 5k to 320k.
  */
 const selectorShapes: [string, (characters: number) => string, number][] = [
+  ['an annex number without a delimiter', (n) => `Anexo ${fill('1', n)}!\ny`, 5_000],
+  ['an annex with whitespace before an article', (n) => `Anexo I${fill('  \r\n', n)}Art. 5`, 5_000],
   ['a long digit run', (n) => `Art. ${fill('1', n)}-A`, 5_000],
   ['a suffix chain that fails at its end', (n) => `Art. 1${fill('-A', n)}!`, 1_000],
   ['spaced chain links ending in a digit', (n) => `Art. 1${fill(' - a', n)}1`, 1_000],

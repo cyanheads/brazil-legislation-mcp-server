@@ -462,7 +462,7 @@ function parseNorm(selector: string, allowId: boolean) {
 export function parseRequest(selector: string, allowId: boolean) {
   selector = selector.trim();
   const provisionStart =
-    /(?:(?:adct|cf|texto principal)\s*[,;:]\s*)?(?:art(?:igo|icle)?\.?\s*\d|anexo\s+\w)/iuy;
+    /(?:(?:adct|cf|texto principal)\s*[,;:]\s*)?(?:art(?:igo|icle)?\.?\s*\d|(?:anexo|annex(?:e)?|schedule)\b)/iuy;
   const pluralStart = /(?:arts\.?|artigos)\s+\d/iuy;
   if (pluralStart.test(selector)) return { parsed: multipleProvisions };
   if (provisionStart.test(selector)) {

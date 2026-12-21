@@ -316,6 +316,7 @@ export function projectChanges(
   provision?: ProvisionAddress,
 ) {
   const unclassified = new Set<string>();
+  const annexSelectors = new Set<string>();
   let omittedUnplaced = false;
   const byAct = record.relations
     .flatMap((edge) => {
@@ -348,7 +349,24 @@ export function projectChanges(
               item.dispositivo,
               standaloneAdct,
             );
-            if (!relation) return [];
+            if (!relation) {
+              // Retry the same hierarchy match inside the annex solely to offer a selector.
+              if (
+                includesClass &&
+                !provision.scope &&
+                provision.components[0]?.kind === 'article' &&
+                address.scope?.startsWith('ANEXO') &&
+                address.components[0]?.kind === 'article' &&
+                provisionRelation(
+                  { ...provision, scope: address.scope },
+                  address,
+                  item.dispositivo,
+                  standaloneAdct,
+                )
+              )
+                annexSelectors.add(`${record.id}, ${address.scope}, ${provision.address}`);
+              return [];
+            }
             if (relation === 'enclosing') scope = relation;
           }
           return [
@@ -373,7 +391,11 @@ export function projectChanges(
         a.direction.localeCompare(b.direction) ||
         order.compare(a.act_id, b.act_id),
     );
-  const summary = { unclassified_count: unclassified.size, omittedUnplaced };
+  const summary = {
+    unclassified_count: unclassified.size,
+    omittedUnplaced,
+    annexSelectors: [...annexSelectors],
+  };
   if (filters.view === 'by_act') return { rows: byAct, ...summary };
   type Act = (typeof byAct)[number];
   const groups = new Map<

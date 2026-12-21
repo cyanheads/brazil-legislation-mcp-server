@@ -138,6 +138,8 @@ const article = new RegExp(
   'i',
 );
 const annex = /^(?:anexo|annex(?:e)?|schedule)\b(?:\s+([0-9]+|[IVXLCDM]+|[A-Z])\b)?/i;
+// Senado omits the delimiter before an explicit article. A bare number can be an annex item.
+const annexQualifier = new RegExp(String.raw`${annex.source}(?:\s*[,;:]\s*|\s+(?=art))`, 'i');
 const tails: [ProvisionKind, RegExp][] = [
   ['paragraph', /^par[aá]grafo\s+[uú]nico\b/i],
   [
@@ -187,16 +189,21 @@ function bareLetter(value: string): RegExpExecArray | null {
 /** Parse a complete address, keeping free-form labels available to callers via the original input. */
 export function parseProvision(input: string): ProvisionAddress | undefined {
   let value = input.trim().replace(/\.$/, '');
-  const qualified =
-    /^(ADCT|CF|Texto principal|(?:Anexo|Annex(?:e)?)(?:\s+(?:[IVXLCDM]+|\d+|[A-Z]))?)\s*[,;:]\s*/i.exec(
-      value,
-    );
-  const adctSuffix = qualified ? null : /\s(?:do|of(?: the)?)\s+ADCT$/i.exec(value);
-  const scope =
-    qualified?.[1]?.toUpperCase().replace(/^ANNEXE?\b/, 'ANEXO') ??
-    (adctSuffix ? 'ADCT' : undefined);
-  if (qualified) value = value.slice(qualified[0].length);
-  else if (adctSuffix) value = value.slice(0, adctSuffix.index);
+  const explicit = /^(ADCT|CF|Texto principal)\s*[,;:]\s*/i.exec(value);
+  const qualified = explicit ?? annexQualifier.exec(value);
+  let scope: string | undefined;
+  if (qualified) {
+    scope =
+      explicit?.[1]?.toUpperCase() ??
+      formatComponent({ kind: 'annex', value: qualified[1] ?? '' }).toUpperCase();
+    value = value.slice(qualified[0].length);
+  } else {
+    const adctSuffix = /\s(?:do|of(?: the)?)\s+ADCT$/i.exec(value);
+    if (adctSuffix) {
+      scope = 'ADCT';
+      value = value.slice(0, adctSuffix.index);
+    }
+  }
 
   const articleMatch = article.exec(value);
   const start = articleMatch ?? annex.exec(value);

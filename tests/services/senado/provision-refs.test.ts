@@ -27,6 +27,27 @@ function ref(id: string, name: string, action: string, note?: string, kind = per
 
 afterEach(() => vi.unstubAllGlobals());
 
+it('merges equivalent annex labels without swallowing the bare article or another annex', () => {
+  const act = { act_id: '31172769', act_name: existingTitle };
+  const item = { dispositivo: 'Anexo 2 Art. 2 ', action: 'Alteração' };
+  const refs = ['Anexo 2, Art. 2', 'Art. 2', 'Anexo 3 Art. 2'].map((label, i) => ({
+    ...act,
+    provision_id: String(i),
+    dispositivo: label,
+    action: `Alteração (${permanent})`,
+  }));
+  const [edge] = mergeProvisionReferences(
+    [{ ...act, direction: 'changed_by', kind: permanent, items: [item] }],
+    refs,
+    title,
+  );
+  expect(edge?.items).toEqual([
+    item,
+    { dispositivo: 'Art. 2', action: 'Alteração' },
+    { dispositivo: 'Anexo 3 Art. 2', action: 'Alteração' },
+  ]);
+});
+
 it.each([
   [
     'Medida Provisória nº 2.226 de 04/09/2001',

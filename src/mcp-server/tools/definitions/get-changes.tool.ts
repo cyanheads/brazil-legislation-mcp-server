@@ -163,7 +163,7 @@ export const getChanges = tool('brlaw_get_changes', {
   ],
   input: z.object({
     norm: normInput.describe(
-      'Senado ID, work-level LexML URN (no @, $ or ~ suffix), Portuguese citation, or nickname such as LGPD. For changed_by, optionally append a single provision such as Art. 55.',
+      'Senado ID, work-level LexML URN (no @, $ or ~ suffix), Portuguese citation, or nickname such as LGPD. For changed_by, optionally append one provision such as Art. 55, Anexo 2 or Anexo 2 Art. 2. Bare articles exclude annexes.',
     ),
     direction: directionSchema
       .default('changed_by')
@@ -303,6 +303,7 @@ export const getChanges = tool('brlaw_get_changes', {
       rows: all,
       unclassified_count,
       omittedUnplaced,
+      annexSelectors,
     } = projectChanges(record, selection, identities, provision);
     const filter_may_exclude_unclassified = Boolean(
       unclassified_count &&
@@ -315,6 +316,8 @@ export const getChanges = tool('brlaw_get_changes', {
       notices.push(
         'This scoped history excludes whole-norm relations or unplaced provision items. Request the norm alone to review all recorded changes.',
       );
+    for (const selector of annexSelectors)
+      notices.push(`For separate annex history with these filters, use norm "${selector}".`);
     if (
       all.length === 0 &&
       (filters.actions?.length ||
@@ -324,7 +327,9 @@ export const getChanges = tool('brlaw_get_changes', {
         filters.date_to)
     )
       notices.push(
-        'No changes matched the active filters. Broaden or remove the filters and retry.',
+        annexSelectors.length
+          ? 'No changes matched the active filters outside annexes. Broaden or remove the filters to search this provision again.'
+          : 'No changes matched the active filters. Broaden or remove the filters and retry.',
       );
     return {
       found: true,
@@ -342,7 +347,7 @@ export const getChanges = tool('brlaw_get_changes', {
           filters,
           all,
           unclassified_count,
-          ...(provision ? [provision.key, omittedUnplaced] : []),
+          ...(provision ? [provision.key, omittedUnplaced, ...annexSelectors] : []),
         ],
         all.length,
         rows.length,
