@@ -4,12 +4,14 @@ description: Use with brlaw_* when identifying an ambiguous Brazilian legal cita
 license: Apache-2.0
 metadata:
   author: "cyanheads"
-  version: "1.3"
+  version: "1.4"
 ---
 
 ## Scope
 
-Senado indexes a subset of STF constitutional-review rulings. For broader case-law research, go to the issuing court. If you have an exact LexML URN, use it with `brlaw_lookup_citation`. A state or municipal URN (`urn:lex:br;…`), or a federal one (`urn:lex:br:…`) Senado lacks, returns `outside_base` with the LexML result. Read `lexml.status` before relying on it: `available` carries the ficha, and `unavailable` is a LexML failure to retry, not a miss. A ficha outside the Senado base supports bibliographic research. Follow its source links for text or history.
+Senado indexes a subset of STF constitutional-review rulings. For broader case-law research, go to the issuing court.
+
+Use an exact LexML URN with `brlaw_lookup_citation`. State and municipal URNs (`urn:lex:br;…`) go straight to LexML. For a federal URN (`urn:lex:br:…`), a miss at both Senado and LexML returns `not_found`. On `outside_base`, check `lexml.status`. Use an `available` ficha for bibliographic research and follow its source links for text or history. If the record is `unavailable`, check the reason. A timeout or an identity check that failed leaves the citation unresolved.
 
 ## Identifiers
 
@@ -27,5 +29,6 @@ Senado indexes a subset of STF constitutional-review rulings. For broader case-l
 
 - When quoting a translated or older article, inspect the selected provision's `later_changes`. Follow each act to its recorded address, particularly when it names an enclosing article. An empty array means no later provision-level item matched the resolved scope. Acts recorded against the whole norm, such as a revocation in full, never appear there: check `acts_after_source` and `norm_revocation` before treating the wording as unchanged. If a missing provision could belong to either CF or ADCT, specify the namespace before interpreting its history.
 
-- To find what changed a provision, scope incoming `brlaw_get_changes` to the affected norm and provision. Review the norm alone for whole-norm relations such as a revocation in full and the remaining unplaced items (annex and `Inciso Único` labels) omitted from the scoped result. Senado catalogs the transitional provisions under their own record. Use `ADCT, Art. 10` for the transitional article and `579494, Art. 10` for the main Constitution. For the text of the transitional article, pass norm `604119` and article `ADCT, Art. 10`.
+- To find what changed a provision, scope incoming `brlaw_get_changes` to the affected norm and provision. For LC 123/2006, compare `572878, Art. 2` with `572878, Anexo 2, Art. 2`. The same article number has separate histories in the main text and the annex. Follow any qualified selector in the notices to check the corresponding annex. Review the norm alone for whole-norm relations such as a revocation in full and for unplaced items such as `Inciso Único`.
+- Senado catalogs the transitional provisions under their own record. Use `ADCT, Art. 10` for the transitional article and `579494, Art. 10` for the main Constitution. For the text of the transitional article, pass norm `604119` and article `ADCT, Art. 10`.
 - To find what an act changed, start with outgoing history for the amending act as a whole. In the by-article view, read each address under its affected norm. The address belongs to that norm. Inspect the Portuguese action label to distinguish a revision of the wording from a change in placement or force.

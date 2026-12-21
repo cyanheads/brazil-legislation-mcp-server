@@ -1,6 +1,6 @@
 # brazil-legislation-mcp-server - Directory Structure
 
-Generated on: 2026-12-09 13:58:32
+Generated on: 2026-12-21 04:46:22
 
 ```text
 brazil-legislation-mcp-server/
@@ -163,6 +163,7 @@ brazil-legislation-mcp-server/
 │   │       └── contracts.ts
 │   ├── services/
 │   │   ├── lexml/
+│   │   │   ├── bibliography.ts
 │   │   │   └── ficha.ts
 │   │   ├── mirror/
 │   │   │   ├── compile-search-query.ts
@@ -209,7 +210,9 @@ brazil-legislation-mcp-server/
 │   ├── resources/
 │   ├── services/
 │   │   ├── lexml/
-│   │   │   └── ficha.test.ts
+│   │   │   ├── bibliography.ts
+│   │   │   ├── ficha.test.ts
+│   │   │   └── pacing.test.ts
 │   │   ├── mirror/
 │   │   │   ├── mirror.test.ts
 │   │   │   └── reference.test.ts
@@ -217,6 +220,7 @@ brazil-legislation-mcp-server/
 │   │   │   ├── provision-refs.test.ts
 │   │   │   └── senado-service.test.ts
 │   │   └── text/
+│   │       ├── annex-evidence.test.ts
 │   │       ├── parse-text.test.ts
 │   │       ├── planalto-identity.test.ts
 │   │       ├── provenance.test.ts
@@ -250,6 +254,7 @@ brazil-legislation-mcp-server/
 ├── server.json
 ├── tsconfig.build.json
 ├── tsconfig.json
+├── tsconfig.scripts.json
 └── vitest.config.ts
 ```
 
