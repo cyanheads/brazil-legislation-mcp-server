@@ -24,15 +24,24 @@ type Body = {
   url: string;
   observed_at: string;
 };
-type RequestOptions = { accept?: string; refresh?: boolean; validators?: Headers };
+type RequestOptions = {
+  accept?: string;
+  refresh?: boolean;
+  validators?: Headers;
+  lexmlParent?: boolean;
+};
 
 const userAgent =
   'Mozilla/5.0 (compatible; brazil-legislation-mcp-server; +https://github.com/cyanheads/brazil-legislation-mcp-server)';
 const transientStatuses = new Set([408, 429, 500, 502, 503, 504]);
 const redirectStatuses = new Set([301, 302, 303, 307, 308]);
 const nextStartMs = { senado: 0, planalto: 0, lexml: 0 };
+const retryStepMs = 500;
 const planaltoWaiters = new Set<() => void>();
 let planaltoActive = 0;
+let pendingLexmlLookups = 0;
+let lexmlPrimaryUntilMs = 0;
+let nextParentMs = 0;
 
 async function acquirePlanalto(signal: AbortSignal): Promise<void> {
   while (planaltoActive >= 2) {
@@ -54,16 +63,33 @@ async function acquirePlanalto(signal: AbortSignal): Promise<void> {
   planaltoActive++;
 }
 
-async function pace(source: Source, signal: AbortSignal): Promise<void> {
-  for (
-    let waitMs = nextStartMs[source] - performance.now();
-    waitMs > 0;
-    waitMs = nextStartMs[source] - performance.now()
-  ) {
-    await delay(waitMs, undefined, { signal });
+async function pace(source: Source, signal: AbortSignal, lexmlParent = false) {
+  const primary = source === 'lexml' && !lexmlParent;
+  if (primary) pendingLexmlLookups++;
+  try {
+    while (true) {
+      signal.throwIfAborted();
+      const now = performance.now();
+      let waitMs = Math.max(nextStartMs[source], lexmlParent ? nextParentMs : 0) - now;
+      // Recheck at dispatch since a direct lookup can arrive while the parent waits.
+      if (waitMs <= 0 && lexmlParent && pendingLexmlLookups > 0) waitMs = sources.lexml.intervalMs;
+      if (waitMs <= 0) {
+        nextStartMs[source] = now + sources[source].intervalMs;
+        if (primary) {
+          /**
+           * During a burst, give direct lookups one backoff step to claim the next slot.
+           * A parent starting just ahead of a lookup can cost it its only retry.
+           */
+          if (now < lexmlPrimaryUntilMs) nextParentMs = nextStartMs.lexml + retryStepMs;
+          lexmlPrimaryUntilMs = now + sources.lexml.deadlineMs;
+        }
+        return;
+      }
+      await delay(waitMs, undefined, { signal });
+    }
+  } finally {
+    if (primary) pendingLexmlLookups--;
   }
-  signal.throwIfAborted();
-  nextStartMs[source] = performance.now() + sources[source].intervalMs;
 }
 
 export function invalidResponse(source: Source, reason = 'upstream_response_invalid') {
@@ -104,7 +130,7 @@ async function fetchBody(
   let url = start;
   for (let hops = 0; hops <= 4; hops++) {
     if (!allowed(source, url)) throw invalidResponse(source, 'upstream_redirect_rejected');
-    await pace(source, overall);
+    await pace(source, overall, options.lexmlParent);
     const attempt = AbortSignal.timeout(8_000);
     const signal = AbortSignal.any([overall, attempt]);
     const headers = new Headers({ 'User-Agent': userAgent, Accept: options.accept ?? '*/*' });
@@ -229,7 +255,7 @@ export async function request(
         }
       }
       caller.throwIfAborted();
-      const waitMs = Math.max(failure.retryAfterMs ?? 0, attempts * 500);
+      const waitMs = Math.max(failure.retryAfterMs ?? 0, attempts * retryStepMs);
       const elapsedMs = Math.round(performance.now() - startedMs);
       if (attempts >= 3 || waitMs >= deadlineMs - elapsedMs)
         throw classified(source, failure.status, attempts, elapsedMs);

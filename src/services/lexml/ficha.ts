@@ -5,6 +5,7 @@
 import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import { load } from 'cheerio/slim';
 import { request } from '../senado/request.js';
+import { verifyBibliography } from './bibliography.js';
 
 export interface RecordLink {
   label: string;
@@ -23,9 +24,23 @@ function link(href: string | undefined, label: string, base: URL): RecordLink[] 
  */
 const missTitle = /<title>[^<]*urn não encontrada/iu;
 
-/** The table can repeat one work in separate rows, each referring to a different provision. */
-function parseFicha(html: string, urn: string, url: URL, offset: number, limit: number) {
-  if (missTitle.test(html)) return { status: 'not_found' as const, urn, url: url.href };
+function resolverUrl(urn: string) {
+  const url = new URL('/urn/', 'https://www.lexml.gov.br');
+  url.pathname += encodeURIComponent(urn)
+    .replaceAll('%3A', ':')
+    .replaceAll('%3B', ';')
+    .replaceAll('%2C', ',');
+  return url;
+}
+
+async function readPage(url: URL, signal: AbortSignal, purpose: 'lookup' | 'parent') {
+  const result = await request('lexml', url, signal, {
+    accept: 'text/html, application/xhtml+xml',
+    lexmlParent: purpose === 'parent',
+  });
+  if (result.status === 404) return;
+  const html = new TextDecoder().decode(result.body);
+  if (missTitle.test(html)) return;
   const $ = load(html);
   const fields = $('.list-group-item .row')
     .toArray()
@@ -39,10 +54,28 @@ function parseFicha(html: string, urn: string, url: URL, offset: number, limit: 
         .flatMap((a) => link($(a).attr('href'), $(a).text().trim(), url));
       return [{ label, value: value.text().trim(), links }];
     });
+  return { $, fields };
+}
+
+/** The table can repeat one work in separate rows, each referring to a different provision. */
+async function parseFicha(
+  urn: string,
+  url: URL,
+  offset: number,
+  limit: number,
+  signal: AbortSignal,
+) {
+  const page = await readPage(url, signal, 'lookup');
+  if (!page) return { status: 'not_found' as const, urn, url: url.href };
+  const { $, fields } = page;
   // A bill's ficha lists one uniform name per house; the requested URN must be among them.
-  const identified = fields.some(
-    (field) => field.label === 'Nome Uniforme' && field.value.toLowerCase() === urn.toLowerCase(),
-  );
+  const names = fields.filter((field) => field.label === 'Nome Uniforme');
+  const key = urn.toLowerCase();
+  const identified = names.length
+    ? names.some((field) => field.value.toLowerCase() === key)
+    : await verifyBibliography(page, key, (parent) =>
+        readPage(resolverUrl(parent), signal, 'parent'),
+      );
   if (!identified) {
     return {
       status: 'unavailable' as const,
@@ -99,20 +132,15 @@ export async function ficha(
   limit = 10,
   deadline?: AbortSignal,
 ) {
-  const url = new URL('/urn/', 'https://www.lexml.gov.br');
-  url.pathname += encodeURIComponent(urn)
-    .replaceAll('%3A', ':')
-    .replaceAll('%3B', ';')
-    .replaceAll('%2C', ',');
+  const url = resolverUrl(urn);
   try {
-    const result = await request(
-      'lexml',
+    return await parseFicha(
+      urn,
       url,
+      offset,
+      limit,
       deadline ? AbortSignal.any([signal, deadline]) : signal,
-      { accept: 'text/html, application/xhtml+xml' },
     );
-    if (result.status === 404) return { status: 'not_found' as const, urn, url: url.href };
-    return parseFicha(new TextDecoder().decode(result.body), urn, url, offset, limit);
   } catch (error) {
     signal.throwIfAborted();
     if (deadline?.aborted)

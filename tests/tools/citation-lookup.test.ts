@@ -7,6 +7,7 @@ import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { NormSummary } from '@/services/senado/types.js';
 import { cpuPerCallMicros, expectLinearGrowth } from '../helpers/cpu-timing.js';
+import { article, articlePage, journal, journalPage } from '../services/lexml/bibliography.js';
 
 const api = 'https://legis.senado.leg.br/dadosabertos/legislacao/';
 const identity = {
@@ -881,6 +882,50 @@ it('returns the paged LexML record of a federal URN Senado does not hold from br
   expect(fetchMock.mock.calls.map(([url]) => url.href)).toEqual([senadoUrn(bill), lexmlUrn(bill)]);
 });
 
+it.each([
+  [journalPage, 'available'],
+  [journalPage.replace('Considerações', 'Other'), 'unavailable'],
+  [journalPage.replace('artigosRevistaAnoConteudo', 'unrelated'), 'unavailable'],
+] as const)(
+  'reports a bibliographic article through both metadata tools (case %#)',
+  async (parent, status) => {
+    const fetchMock = network({
+      [senadoUrn(article)]: senadoMiss,
+      [lexmlUrn(article)]: () => new Response(articlePage),
+      [lexmlUrn(journal)]: () => new Response(parent),
+    });
+    const expected = {
+      reason: 'outside_base',
+      metadata_only: true,
+      lexml: {
+        status,
+        urn: article,
+        ...(status === 'unavailable' && { reason: 'upstream_response_invalid' }),
+      },
+    };
+    const { results } = await lookup([article.toUpperCase()]);
+    expect(results).toMatchObject([{ ...expected, status: 'outside_base' }]);
+    const { getNorm } = await import('@/mcp-server/tools/definitions/get-norm.tool.js');
+    const norm = await runToolContract(getNorm, { norm: article, lexml_doctrine_offset: 2 });
+    expect(norm.structuredContent).toMatchObject(expected);
+    if (status === 'available')
+      expect(norm.structuredContent).toMatchObject({
+        truncated: false,
+        lexml: { doctrine: { total: 0, offset: 2, rows: [] } },
+      });
+    const [block] = norm.content;
+    if (block?.type !== 'text') throw new Error('Expected JSON text content');
+    expect(JSON.parse(block.text)).toEqual(JSON.parse(JSON.stringify(norm.structuredContent)));
+    // The second tool reuses the cached Senado miss.
+    const order = [lexmlUrn(article), lexmlUrn(journal)];
+    expect(fetchMock.mock.calls.map(([url]) => url.href)).toEqual([
+      senadoUrn(article),
+      ...order,
+      ...order,
+    ]);
+  },
+);
+
 it('answers a state URN in any letter case from LexML alone', async () => {
   const fetchMock = network({ [lexmlUrn(state)]: () => new Response(stateFicha) });
   const { results } = await lookup([state, state.toUpperCase()]);
@@ -1087,6 +1132,44 @@ function onSecondLexmlWait(onWait: (expire: (ms: number) => void) => void) {
   });
   return expire;
 }
+
+it('finishes four article pairs and defers the fifth parent wait and remaining inputs at 45 s', async () => {
+  const inputs = Array.from({ length: 26 }, (_, i) =>
+    article.replace('2001137432', String(2001137432 + i)),
+  );
+  let clockMs = 0;
+  vi.mocked(performance.now).mockImplementation(() => clockMs);
+  const starts: number[] = [];
+  const expire = manualTimers((ms) => {
+    if (ms !== 6_500) return;
+    // Advance to each LexML slot until the next wait would reach the call deadline.
+    const slot = starts.length * 5_000;
+    if (slot === callDeadlineMs) queueMicrotask(() => expire(callDeadlineMs));
+    else clockMs = slot;
+  });
+  const routes: Record<string, () => Response> = {
+    [lexmlUrn(journal)]: () => {
+      starts.push(clockMs);
+      const child = inputs[starts.length / 2 - 1];
+      if (!child) throw new Error('Unexpected parent request');
+      return new Response(journalPage.replace(article, child));
+    },
+  };
+  for (const urn of inputs) {
+    routes[senadoUrn(urn)] = senadoMiss;
+    routes[lexmlUrn(urn)] = () => {
+      starts.push(clockMs);
+      return new Response(articlePage);
+    };
+  }
+  network(routes);
+  const { results, unprocessed } = await lookup(inputs);
+  expect(starts).toEqual([0, 5000, 10000, 15000, 20000, 25000, 30000, 35000, 40000]);
+  expect(results.map(({ input, lexml }) => [input, lexml?.status])).toEqual(
+    inputs.slice(0, 4).map((urn) => [urn, 'available']),
+  );
+  expect(unprocessed).toEqual(inputs.slice(4));
+});
 
 it('defers the input waiting on LexML spacing when the call deadline expires, in input order', async () => {
   onSecondLexmlWait((expire) => expire(callDeadlineMs));

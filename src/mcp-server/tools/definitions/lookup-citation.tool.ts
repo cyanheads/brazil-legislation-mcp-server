@@ -7,7 +7,7 @@ import { annotations, fields, jsonContent, lexmlResult, missFields } from '../co
 const deadlineSeconds = lookupDeadlineMs / 1_000;
 
 export const lookupCitation = tool('brlaw_lookup_citation', {
-  description: `Resolve Portuguese legal citations, nicknames and LexML URNs in input order. Indexed summaries include coverage. Use the returned Senado ID and provision with brlaw_get_text. A state or municipal URN, or a federal URN Senado does not hold, returns outside_base with LexML's result: lexml.status is available with LexML metadata, not_found, or unavailable with a reason when LexML could not be read. A federal URN LexML also lacks is not_found. Inputs the ${deadlineSeconds}-second call deadline reaches before they resolve, and any after the first 25, return in unprocessed for a follow-up call.`,
+  description: `Resolve Portuguese legal citations, nicknames and LexML URNs in input order. Indexed summaries include coverage. Use the returned Senado ID and provision with brlaw_get_text. State and municipal URNs return outside_base. A federal URN Senado lacks returns outside_base unless LexML also reports it missing, in which case it returns not_found. Check lexml.status for available metadata, not_found, or unavailable with a reason if the record could not be read or verified. Inputs the ${deadlineSeconds}-second call deadline reaches before they resolve, and any after the first 25, return in unprocessed for a follow-up call.`,
   annotations,
   input: z.object({
     citations: z

@@ -1,6 +1,18 @@
 /** @fileoverview LexML ficha reads over captured resolver pages, deadlines and cancellation. */
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ficha } from '@/services/lexml/ficha.js';
+import {
+  article,
+  articlePage,
+  book,
+  bookPage,
+  chapter,
+  chapterPage,
+  edition,
+  journal,
+  journalPage,
+  row,
+} from './bibliography.js';
 
 const lexml = 'https://www.lexml.gov.br/urn/';
 const fetchUpstream = vi.fn<typeof fetch>();
@@ -62,6 +74,128 @@ ${urn}
 
 const camaraBill = 'urn:lex:br:camara.deputados:projeto.lei;pl:2012-06-13;4060';
 const senadoBill = 'urn:lex:br:senado.federal:projeto.lei;plc:2018;53';
+
+it.each([
+  [article, articlePage, journal, journalPage],
+  [
+    article,
+    articlePage,
+    journal,
+    journalPage.replace('2000, 1999', '1999 [2021, 2020, ..., 2000, 1999]'),
+  ],
+  [journal, journalPage.replace('2000, 1999', '2000, 1999 [2021, 2020, ..., 2001, 2000]')],
+  [chapter, chapterPage, book, bookPage],
+  [journal, journalPage],
+  [book, bookPage],
+  [
+    article,
+    articlePage.replace('2019</', '2019, 2018</') + edition('2018', journal),
+    journal,
+    journalPage,
+  ],
+  [
+    article,
+    edition('2018', journal.replace('1999', '1989')) +
+      articlePage +
+      edition('2019', journal.replace('1999', '1991')),
+    journal,
+    journalPage,
+  ],
+  [article, articlePage, journal, journalPage + row('Nome Uniforme', journal)],
+  [
+    chapter,
+    chapterPage.replace(': mandado de segurança coletivo', ''),
+    book,
+    bookPage.replace(': mandado de segurança coletivo', ''),
+  ],
+] as const)(
+  'verifies bibliographic identity for %s',
+  async (...[urn, page, parent, parentPage]) => {
+    fetchUpstream.mockResolvedValueOnce(new Response(page));
+    if (parentPage) fetchUpstream.mockResolvedValueOnce(new Response(parentPage));
+    await expect(ficha(urn, new AbortController().signal)).resolves.toMatchObject({
+      status: 'available',
+      urn,
+      url: `${lexml}${urn}`,
+    });
+    expect(fetchUpstream.mock.calls.map(([url]) => String(url))).toEqual(
+      parent ? [`${lexml}${urn}`, `${lexml}${parent}`] : [`${lexml}${urn}`],
+    );
+  },
+);
+
+it.each([
+  [article, articlePage + row('Nome Uniforme', journal)],
+  [article, articlePage.replace('Artigo', 'Livro')],
+  [article, articlePage.replace('2019', '2018')],
+  [article, articlePage.replace('/urn/', 'https://example.org/urn/')],
+  [article, articlePage.replace(journal, book)],
+  [article, articlePage.replace('<b>', '<i>')],
+  [article, articlePage.replace('&nbsp;</div>', 'Referência</div>')],
+  [article, articlePage.replace('Título', 'Autor')],
+  [article.replace('artigo.revista', 'outro'), articlePage],
+  [article.replace('bibliotecas', 'arquivo'), articlePage],
+  [chapter, chapterPage.replace('comparativa:', 'errada:')],
+  [article, articlePage.replace(journal, `${journal}?x`)],
+  [journal, journalPage.replace('000558867', '000558868')],
+  [journal, journalPage.replace('Revista', 'Livro')],
+  [journal, journalPage.replace('2000, 1999', '2000')],
+  [journal, journalPage.replace('2000, 1999', '1989 [2000, 1999, ..., 1990, 1989]')],
+  [chapter, chapterPage, bookPage.replace('coletivo', 'individual')],
+  [chapter, chapterPage, bookPage.replace('capitulosLivroConteudo', 'unrelated')],
+  [article, articlePage, journalPage.replace('2001137432', '1001137432')],
+  [article, articlePage, journalPage.replace('Considerações', 'Dados')],
+  [article, articlePage, journalPage.replace(journal, book)],
+  [article, articlePage, journalPage.replace('Revista', 'Livro')],
+  [article, articlePage, journalPage.replace('2000, 1999', '2000')],
+  [article, articlePage, journalPage + row('Nome Uniforme', book)],
+  [article, articlePage, journalPage.replace('artigosRevistaAnoConteudo', 'other')],
+  [
+    article,
+    articlePage,
+    edition('1999', journal) + journalPage.replace(journal, journal.replace('558867', '558868')),
+  ],
+  [
+    article,
+    articlePage,
+    journalPage.replace(`/urn/${article}`, `https://example.org/urn/${article}`),
+  ],
+  [article, articlePage, missPage('Ausente', journal)],
+  [article, articlePage, null],
+] as const)('leaves unverifiable %s unavailable (case %#)', async (...[urn, page, parentPage]) => {
+  fetchUpstream.mockResolvedValueOnce(new Response(page));
+  if (parentPage !== undefined)
+    fetchUpstream.mockResolvedValueOnce(
+      new Response(parentPage, { status: parentPage ? 200 : 404 }),
+    );
+  await expect(ficha(urn, new AbortController().signal)).resolves.toEqual({
+    status: 'unavailable',
+    urn,
+    url: `${lexml}${urn}`,
+    reason: 'upstream_response_invalid',
+  });
+  expect(fetchUpstream).toHaveBeenCalledTimes(parentPage === undefined ? 1 : 2);
+});
+
+it.each([
+  '1999;',
+  '1999;1/2',
+  '1999;1#x',
+  '1999;1%20',
+  '19;1',
+  '1999;1@2',
+  '1999;1;2',
+  '1999;-2',
+  '1999;1\n',
+])('never dispatches a malformed parent ending in %j', async (suffix) => {
+  fetchUpstream.mockResolvedValueOnce(new Response(articlePage.replace('1999;000558867', suffix)));
+  await expect(ficha(article, new AbortController().signal)).resolves.toMatchObject({
+    status: 'unavailable',
+    reason: 'upstream_response_invalid',
+  });
+  expect(fetchUpstream).toHaveBeenCalledTimes(1);
+});
+
 /** Trimmed from LexML's ficha for PL 4060/2012 (PLC 53/2018), which names the bill in both houses. */
 const billFicha = `<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="pt-BR" xml:lang="pt-BR"><head xtf:noindex="yes"><meta content="text/html; charset=UTF-8" http-equiv="Content-Type" /><title>[ Projeto de Lei (CD) nº 4060/2012 &gt; Projeto de Lei da Câmara nº 53/2018 &gt; Veto nº 33/2018 : Lei nº 13.709 de 14/08/2018 ] - [ PL 4060/2012 &gt; PLC 53/2018 &gt; VET 33/2018 : LEI-13709-2018-08-14 ] - 4060/12 :: Proposições Legislativas::Projeto de Lei 4060/2012 (Federal::Legislativo::Câmara dos Deputados - Brasil) :: </title></head><body xtf:noindex="yes"><div id="container"><div class="panel panel-default"><div class="panel-body"><div class="list-group"><div class="list-group-item"><div class="row"><div class="col-xs-12 col-sm-12 col-md-1 col-lg-1 text-right"><strong>Localidade</strong></div><div class="col-xs-12 col-sm-12 col-md-11 col-lg-11 text-left">Brasil</div></div></div><div class="list-group-item"><div class="row"><div class="col-xs-12 col-sm-12 col-md-1 col-lg-1 text-right"><strong>Autoridade</strong></div><div class="col-xs-12 col-sm-12 col-md-11 col-lg-11 text-left">Câmara dos Deputados</div></div></div><div class="list-group-item"><div class="row"><div class="col-xs-12 col-sm-12 col-md-1 col-lg-1 text-right"><strong>Ementa</strong></div><div class="col-xs-12 col-sm-12 col-md-11 col-lg-11 text-left">Dispõe sobre a proteção de dados pessoais e altera a Lei nº 12.965, de 23 de abril de 2014.</div></div></div><div class="list-group-item"><div class="row"><div class="col-xs-12 col-sm-12 col-md-1 col-lg-1 text-right"><strong>Nome Uniforme</strong></div><div class="col-xs-12 col-sm-12 col-md-11 col-lg-11 text-left">${camaraBill}</div></div></div><div class="list-group-item"><div class="row"><div class="col-xs-12 col-sm-12 col-md-1 col-lg-1 text-right"><strong>Nome Uniforme</strong></div><div class="col-xs-12 col-sm-12 col-md-11 col-lg-11 text-left">${senadoBill}</div></div></div><div class="list-group-item"><div class="row"><div class="col-xs-12 col-sm-12 col-md-1 col-lg-1 text-right"><strong>Mais detalhes</strong></div><div class="col-xs-12 col-sm-12 col-md-11 col-lg-11 text-left"><a target="_blank" class="noprint" href="http://www.camara.gov.br/proposicoesWeb/fichadetramitacao?idProposicao=548066">Câmara dos Deputados</a></div></div></div></div></div></div></div></body></html>`;
 
@@ -176,6 +310,30 @@ function manualTimers() {
   return (ms: number) =>
     timers.get(ms)?.abort(new DOMException('The operation timed out.', 'TimeoutError'));
 }
+
+it.each(['caller', 'deadline', 'budget'])('stops a stalled parent on %s abort', async (source) => {
+  const expire = manualTimers();
+  const caller = new AbortController();
+  const deadline = new AbortController();
+  fetchUpstream.mockResolvedValueOnce(new Response(articlePage));
+  const started = stalledBody();
+  const pending = ficha(article, caller.signal, 0, 10, deadline.signal);
+  await started;
+  if (source === 'caller') {
+    caller.abort();
+    await expect(pending).rejects.toBe(caller.signal.reason);
+  } else {
+    if (source === 'deadline') deadline.abort();
+    else expire(6_500);
+    await expect(pending).resolves.toEqual({
+      status: 'unavailable',
+      urn: article,
+      url: `${lexml}${article}`,
+      reason: 'upstream_timeout',
+    });
+  }
+  expect(fetchUpstream).toHaveBeenCalledTimes(2);
+});
 
 it('settles a stalled body as a timeout when the shared lookup deadline expires', async () => {
   manualTimers();
