@@ -10,10 +10,14 @@ import {
 } from '../../domain/citations/provision.js';
 
 export interface TextBlock {
+  /** A grouped publisher note ends here even when the next paragraph has no recognizable label. */
+  groupedNote?: true;
   heading?: { label: string; level: number };
   markdown: string;
   noteOnly?: true;
   provision?: ProvisionAddress;
+  /** Inclusive upper bound of one printed revocation note shared by several articles. */
+  rangeEnd?: ProvisionAddress;
   signOff?: true;
   superseded?: true;
 }
@@ -75,6 +79,31 @@ const separators = String.raw`[\s.;:,)]*`;
 const residue = String.raw`${separators}(?:(?:${parenthetical}|vig[eê]ncia(?:\s+encerrada)?|produ[cç][aã]o\s+de\s+efeitos?)${separators})*$`;
 /** Active wording led by a revocation marker; a leading `Revogado o benefício, …` stays substantive. */
 const revocationOnly = new RegExp(String.raw`^[\s.;:,()]*${revocation}${residue}`, 'iu');
+const rangeLabel = new RegExp(
+  String.raw`^arts?\. (${articleNumberPattern})\.? a (${articleNumberPattern})(?=[ .])`,
+  'i',
+);
+
+function revocationLine(active: string, printed: string) {
+  const labelText = active.replace(/^§\s*/u, '§ ');
+  return revocationOnly.test(labelText.slice(printed.length).replace(/^[\s.:–—-]+/u, ''));
+}
+
+function printedRange(line: string) {
+  const match = rangeLabel.exec(line);
+  if (!match?.[1] || !match[2]) return;
+  const wording = line.slice(match[0].length).replace(/^[ .]+/, '');
+  // CTN leaves the parenthesis open after the decree year. Never extend that exception to prose.
+  if (
+    !revocationOnly.test(wording) &&
+    !/^\(revogados pelo decreto-lei nº \d+, de \d{4}$/iu.test(wording)
+  )
+    return;
+  const first = Number(match[1].replaceAll('.', ''));
+  const last = Number(match[2].replaceAll('.', ''));
+  if (!Number.isSafeInteger(last) || first < 1 || first >= last) return;
+  return { first, last };
+}
 /** Surviving text of struck wording: publisher notes such as `(Rejeitada)` or `(Vigência encerrada)`. */
 const notesOnly = new RegExp(
   String.raw`^[\s.;:,()]*(?:${revocation}|${parenthetical})${residue}`,
@@ -195,6 +224,24 @@ function label(value: string): string | undefined {
   return undefined;
 }
 
+/** Only split complete publisher notes. Keep breaks inside links, quoted amendments and prose. */
+function publisherLines($: CheerioAPI, children: Element[]) {
+  const lines: { nodes: Element[]; value: string }[] = [];
+  let start = 0;
+  for (let i = 0; i <= children.length; i++) {
+    const child = children[i];
+    if (child && !(child.type === 'tag' && child.name === 'br')) continue;
+    if (!start && !child) return;
+    const nodes = children.slice(start, i);
+    const value = compact($(nodes).text());
+    const printed = label(value);
+    if (!printed || !revocationLine(value, printed)) return;
+    lines.push({ nodes, value });
+    start = i + 1;
+  }
+  return lines;
+}
+
 /** Isolate the nested Office document before parsing, since HTML parsers merge nested body tags. */
 export function parseSenadoText(html: string, url: string): ParsedText | undefined {
   const start = /<html\b[^>]*\bxmlns:o\s*=/i.exec(html);
@@ -247,10 +294,14 @@ export function parseText($: CheerioAPI, url: string, historical: boolean): Pars
     markdown: string,
     raw: string,
     active: string,
-    headingTag: boolean,
-    role: string,
-    centered = false,
+    {
+      headingTag,
+      role = '',
+      centered,
+      grouped,
+    }: { headingTag?: boolean; role?: string; centered?: boolean; grouped?: boolean } = {},
   ) {
+    const range = printedRange(active);
     const activeLabel = label(active);
     const struckLabel = activeLabel ? undefined : label(raw);
     if (!markdown.trim() && !struckLabel) return;
@@ -269,7 +320,11 @@ export function parseText($: CheerioAPI, url: string, historical: boolean): Pars
     };
     const printed = activeLabel ?? struckLabel;
     let component: ProvisionComponent | undefined;
-    if (printed) {
+    if (range) {
+      component = { kind: 'article', value: String(range.first) };
+      item.rangeEnd = formatProvision([{ kind: 'article', value: String(range.last) }], scope);
+      item.noteOnly = true;
+    } else if (printed) {
       component = /^art/i.test(printed)
         ? printedArticle(printed)
         : parseProvision(`Art. 1, ${printed}`)?.components[1];
@@ -308,15 +363,14 @@ export function parseText($: CheerioAPI, url: string, historical: boolean): Pars
           if (!historical)
             item.markdown = `${struckLabel}. ${item.markdown.replace(/^[\s.;:,]+/u, '')}`;
         }
-      } else if (activeLabel) {
-        const labelText = active.replace(/^§\s*/u, '§ ');
-        const wording = labelText.slice(activeLabel.length).replace(/^[\s.:–—-]+/u, '');
-        if (revocationOnly.test(wording)) item.noteOnly = true;
-      }
+      } else if (activeLabel && revocationLine(active, activeLabel)) item.noteOnly = true;
+      if (range || grouped) item.groupedNote = true;
       item.provision = formatProvision(
         path.map((part) => part.component),
         scope,
       );
+      // A following child cannot be assigned to an individual member of a shared range.
+      if (range) path = [];
     }
     if (signOff.test(active)) item.signOff = true;
     if (!item.markdown && !item.provision) return;
@@ -326,7 +380,7 @@ export function parseText($: CheerioAPI, url: string, historical: boolean): Pars
   function visit(node: Element) {
     if (node.type === 'text') {
       const value = compact(node.data);
-      if (value) add(render($, node, url, historical), value, value, false, '');
+      if (value) add(render($, node, url, historical), value, value);
       return;
     }
     if (node.type !== 'tag') return;
@@ -355,7 +409,17 @@ export function parseText($: CheerioAPI, url: string, historical: boolean): Pars
         node.children.forEach(visit);
         return;
       }
-      add(render($, node, url, historical), '', '', false, '');
+      add(render($, node, url, historical), '', '');
+      return;
+    }
+    const lines = node.name === 'p' && publisherLines($, node.children);
+    // Search from the paragraph. Starting at every <br> makes Cheerio compare all sibling pairs.
+    if (lines && !element.is(strike) && !element.find(`:scope :is(${strike})`).length) {
+      for (const { nodes, value } of lines) {
+        add(nodes.map((child) => render($, child, url, historical)).join(''), value, value, {
+          grouped: true,
+        });
+      }
       return;
     }
     const current = element.clone();
@@ -363,14 +427,11 @@ export function parseText($: CheerioAPI, url: string, historical: boolean): Pars
     const raw = compact(current.text());
     current.find(strike).remove();
     const active = element.is(strike) ? '' : compact(current.text());
-    add(
-      render($, node, url, historical),
-      raw,
-      active,
-      /^h[1-6]$/.test(node.name),
-      element.attr('class') ?? '',
-      isCentered(element),
-    );
+    add(render($, node, url, historical), raw, active, {
+      headingTag: /^h[1-6]$/.test(node.name),
+      role: element.attr('class') ?? '',
+      centered: isCentered(element),
+    });
   }
 
   bodyNodes($).forEach(visit);

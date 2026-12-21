@@ -1152,6 +1152,89 @@ it('requires both an annotation-only provision and dated corroboration for a pri
   );
 });
 
+it.each([false, true])(
+  'keeps each printed note and dated status separate with history %s',
+  async (include_superseded) => {
+    const articles = [
+      'Art. 53',
+      'Art. 54',
+      'Art. 60',
+      'Art. 72',
+      'Art. 1625',
+      'Art. 86',
+      'Art. 87',
+      'Art. 95, caput',
+      'Art. 95, Parágrafo único',
+    ];
+    const grouped = 'Art. 1.620. a 1.629. (Revogados pela Lei X) Vigência';
+    const html = `<meta charset="utf-8"><p>LEI Nº 13.709, DE 14 DE AGOSTO DE 2018</p>
+ <p>Arts. 52 a 58 . <a href="/a">(Revogados pelo Decreto-lei nº 406, de 1968</a></p>
+ <p><b></b>Arts. 59 a 62 (Revogados pelo Ato Complementar nº 31, de 1966)</p>
+ <p>Arts. 71 a 73 (Revogados pelo Decreto-lei nº 406, de 1968</p>
+ <p>${grouped}</p>
+ <p><font>Art. 86.</font> <a href="/b">(Revogado)</a> (Produção de efeito)<br>
+ <font>Art. 87.</font> <a href="/c">(Revogado)</a></p>
+ <p><b></b>Art. 95. (Revogado)<br>Parágrafo único. <a href="/d">(Revogado pelo Ato Complementar)</a></p>`;
+    let dated = true;
+    network({
+      [`${api}${id}.json`]: () =>
+        detail({
+          ...norm(),
+          vides: {
+            vide: {
+              ...later,
+              itens: {
+                item: articles
+                  .filter((address) => address !== 'Art. 54' && address !== 'Art. 87')
+                  .map((dispositivo) => ({ dispositivo, comentario: 'Revogação' })),
+              },
+            },
+          },
+        }),
+      [planaltoUrl]: () =>
+        new Response(html, {
+          headers: dated ? { 'Last-Modified': 'Sat, 01 Jan 2022 12:00:00 GMT' } : {},
+        }),
+    });
+    const read = () => runToolContract(tools.getText, { norm: id, articles, include_superseded });
+    const shared =
+      'Arts. 52 a 58 . [(Revogados pelo Decreto-lei nº 406, de 1968](<https://www.planalto.gov.br/a>)';
+    const revoked = { status: 'revoked', revoking_act: { id: later.codnormaposterior } };
+    success(await read(), {
+      source: 'planalto',
+      selections: [
+        { ...revoked, address: 'Art. 53', markdown: shared },
+        { status: 'found', address: 'Art. 54', markdown: shared },
+        { ...revoked, address: 'Art. 60', markdown: expect.stringContaining('59 a 62') },
+        { ...revoked, address: 'Art. 72', markdown: expect.stringContaining('71 a 73') },
+        { ...revoked, address: 'Art. 1625', markdown: grouped },
+        {
+          ...revoked,
+          address: 'Art. 86',
+          markdown: 'Art. 86. [(Revogado)](<https://www.planalto.gov.br/b>) (Produção de efeito)',
+        },
+        {
+          status: 'found',
+          address: 'Art. 87',
+          markdown: 'Art. 87. [(Revogado)](<https://www.planalto.gov.br/c>)',
+        },
+        { ...revoked, address: 'Art. 95, caput', markdown: '<b></b>Art. 95. (Revogado)' },
+        {
+          ...revoked,
+          address: 'Art. 95, Parágrafo único',
+          markdown:
+            'Parágrafo único. [(Revogado pelo Ato Complementar)](<https://www.planalto.gov.br/d>)',
+        },
+      ],
+    });
+    dated = false;
+    success(await read(), {
+      acts_after_source: { status: 'unknown' },
+      selections: articles.map((address) => ({ status: 'found', address })),
+    });
+  },
+);
+
 it.each([false, true])('reports LGPD revocations with include_superseded %s', async (include) => {
   const vide = (
     codnormaposterior: string,

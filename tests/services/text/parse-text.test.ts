@@ -419,15 +419,172 @@ it('ends the Código Penal Capítulo II outline range at Art. 359-M-B', async ()
   });
 });
 
+it.each([false, true])(
+  'keeps prose, citations and quoted amendments intact (history %s)',
+  (history) => {
+    const html =
+      '<p>Art. 5   7. nos termos do art. 87.<br>Art. 88. (Revogado)</p><p>Art. 359-M-A. (Revogado)<br>nos termos do art. 87.</p><blockquote><p>Art. 90. (Revogado)<br>Art. 91. (Revogado)</p></blockquote>';
+    expect(
+      parseText(load(html), portal, history).blocks.map((b) => [b.provision?.address, b.markdown]),
+    ).toEqual([
+      ['Art. 57', 'Art. 5 7. nos termos do art. 87.  \nArt. 88. (Revogado)'],
+      ['Art. 359-M-A', 'Art. 359-M-A. (Revogado)  \nnos termos do art. 87.'],
+      [undefined, '> Art. 90. (Revogado)  \n> Art. 91. (Revogado)'],
+    ]);
+  },
+);
+
+it('keeps strikes inside a line out of grouped current notes', () => {
+  const html = '<p>Art. 86. (Revogado)<br><span><s>Art. 87. (Revogado)</s></span></p>';
+  expect(keys(html)).toEqual(['/article:86']);
+  expect(parseText(load(html), portal, true).blocks.map((block) => block.markdown)).toEqual([
+    'Art. 86. (Revogado)  \n<del>Art. 87. (Revogado)</del>',
+  ]);
+});
+
+it('retains split digits and chained suffixes across multiple note lines', () => {
+  expect(
+    keys(
+      '<p>Art. 5 <span>7.</span> (Revogado)<br>Art. 359-M-A. (Revogado)<br>Art. 359-M-B. (Revogado)</p>',
+    ),
+  ).toEqual(['/article:57', '/article:359-M-A', '/article:359-M-B']);
+});
+
+const printedRanges = [
+  ['Arts. 52 a 58 . (Revogados pelo Decreto-lei nº 406, de 1968', 52, 58],
+  ['Arts. 59 a 62 (Revogados pelo Ato Complementar nº 31, de 1966)', 59, 62],
+  ['Arts. 71 a 73 (Revogados pelo Decreto-lei nº 406, de 1968', 71, 73],
+  ['Art. 1.620. a 1.629. (Revogados pela Lei nº 12.010, de 2009) Vigência', 1620, 1629],
+] as const;
+
+it.each(printedRanges)(
+  'indexes the bounds and every member without repeating %s',
+  async (line, first, last) => {
+    const pageText = `<p>Seção I</p><p><b></b>${line}</p>`;
+    const markdown = `Seção I\n\n<b></b>${line}`;
+    servePlanalto(planalto.lgpd, page(lgpdEpigraph, [pageText]));
+    const articles = Array.from({ length: last - first + 1 }, (_, i) => `Art. ${first + i}`);
+    expect(await readText(lgpd, { articles }, signal)).toMatchObject({
+      selections: articles.map((address) => ({
+        address,
+        status: 'found',
+        markdown: `<b></b>${line}`,
+      })),
+    });
+    const whole = await readText(lgpd, {}, signal);
+    expect(whole.kind === 'whole' && whole.markdown.split(line)).toHaveLength(2);
+    servePlanalto(planalto.lgpd, page(lgpdEpigraph, [outlinePadding(lgpdArt6I), pageText]));
+    const outline = await readText(lgpd, {}, signal);
+    const section = outline.kind === 'outline' ? outline.sections.at(-1) : undefined;
+    expect(section).toMatchObject({
+      articles: { first: `Art. ${first}`, last: `Art. ${last}` },
+      estimated_characters: markdown.length,
+    });
+    if (!section) throw new Error('Expected range section');
+    expect(await readText(lgpd, { sections: [section.id] }, signal)).toMatchObject({
+      selections: [{ markdown }],
+    });
+  },
+);
+
+it('keeps shared notes scoped without enumerating the interval or guessing suffixes', async () => {
+  servePlanalto(
+    planalto.lgpd,
+    page(lgpdEpigraph, [
+      '<p>Art. 56. Texto.</p><p>ANEXO I</p><p>Arts. 57 a 999999999 (Revogados)</p><p>ANEXO II</p><p>Arts. 60 a 65 (Revogados)</p>',
+    ]),
+  );
+  expect(
+    await readText(
+      lgpd,
+      {
+        articles: ['57', '58', '59-A', '62', 'Anexo II, Art. 62', '1000000000', 'Anexo I, Art. 56'],
+      },
+      signal,
+    ),
+  ).toMatchObject({
+    selections: [
+      { address: 'ANEXO I, Art. 57' },
+      { address: 'ANEXO I, Art. 58' },
+      { status: 'not_found' },
+      { status: 'ambiguous', candidates: ['ANEXO I, Art. 62', 'ANEXO II, Art. 62'] },
+      { address: 'ANEXO II, Art. 62' },
+      { status: 'not_found' },
+      { status: 'not_found' },
+    ],
+  });
+});
+
+it.each([
+  'Arts. 62 a 59 (Revogados)',
+  'Arts. 59 a 62-A (Revogados)',
+  'Arts. 59 a 62 conforme art. 64.',
+  'Arts. 59 a 62 (Revogados) com exceções.',
+  'Arts. 59 a 62 (Revogados os benefícios, mantém-se a regra',
+])('ignores uncertain ranges like %s', (line) => {
+  expect(keys(`<p>${line}</p>`)).toEqual([]);
+});
+
+it.each([false, true])(
+  'ends grouped notes at their printed boundary (history %s)',
+  async (include_superseded) => {
+    servePlanalto(
+      planalto.lgpd,
+      page(lgpdEpigraph, [
+        '<p>Arts. 71 a 73 (Revogados)</p><p>§ 1º Sem artigo.</p>',
+        '<p>Art. 95. (Revogado)<br>Parágrafo único. (Revogado pelo Ato Complementar)</p><p>LIVRO SEGUNDO</p>',
+      ]),
+    );
+    expect(
+      markdowns(
+        await readText(
+          lgpd,
+          {
+            articles: ['72', '71, § 1', '95', '95, caput', '95, parágrafo único'],
+            include_superseded,
+          },
+          signal,
+        ),
+      ),
+    ).toEqual([
+      'Arts. 71 a 73 (Revogados)',
+      undefined,
+      'Art. 95. (Revogado)\n\nParágrafo único. (Revogado pelo Ato Complementar)',
+      'Art. 95. (Revogado)',
+      'Parágrafo único. (Revogado pelo Ato Complementar)',
+    ]);
+  },
+);
+
 const parseMicros = (html: string) => cpuPerCallMicros(() => parseText(load(html), portal, false));
 
 /**
  * One upstream line per shape, each opening with an article label the grammar must scan, with the
  * base of its 64× growth span. Bun's regex engine drops to a slower linear mode once split digit
- * runs or suffix links number past roughly 50,000, so those shapes span 1k to 64k; the others span
- * 5k to 320k.
+ * runs or suffix links number past roughly 50,000, so those shapes span 1k to 64k. Nested notes
+ * switch earlier and span 256 to 16k. The remaining shapes span 5k to 320k.
  */
 const labelShapes: [string, (characters: number) => string, number][] = [
+  [
+    'a malformed grouped range endpoint',
+    (n) => `<p>Art. 1.620. a 1${fill('.000', n)}.0 (Revogados)</p>`,
+    5_000,
+  ],
+  [
+    'an unclosed range note with a long decree number',
+    (n) => `<p>Arts. 52 a 58 (Revogados pelo Decreto-lei nº ${fill('1', n)}x</p>`,
+    5_000,
+  ],
+  [
+    'nested notes left open after a range',
+    (n) => `<p>Arts. 52 a 58 (Revogados ${fill('a(b)', n)}</p>`,
+    256,
+  ],
+  [
+    'consecutive publisher lines',
+    (n) => `<p>${'Art. 86. (Revogado)<br>'.repeat(Math.floor(n / 23))}Art. 87. (Revogado)</p>`,
+    5_000,
+  ],
   ['a long digit run', (n) => `<p>Art. ${fill('1', n)}. Texto.</p>`, 5_000],
   ['split digit runs without a terminator', (n) => `<p>Art. ${fill('1 ', n)}x</p>`, 1_000],
   ['split digit runs at a terminator', (n) => `<p>Art. ${fill('1 ', n)}1. Texto.</p>`, 1_000],

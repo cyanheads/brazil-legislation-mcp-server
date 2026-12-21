@@ -328,8 +328,10 @@ function outline(source: Omit<TextSource, 'parsed'>, blocks: TextBlock[]) {
       !block.superseded &&
       provision?.components[0]?.kind === 'article' &&
       provision.components.length === 1
-    )
+    ) {
       articles.push(provision.address);
+      if (block.rangeEnd) articles.push(block.rangeEnd.address);
+    }
     offset += block.markdown.length + 2;
     if (index > 0) hash.update('\\n\\n');
     hash.update(JSON.stringify(block.markdown).slice(1, -1));
@@ -341,6 +343,15 @@ function outline(source: Omit<TextSource, 'parsed'>, blocks: TextBlock[]) {
     end,
     section: { ...section, id: `${revision}-${index + 1}` },
   }));
+}
+
+function containsArticle(block: TextBlock, value: string) {
+  const start = block.provision?.components[0];
+  if (start?.kind !== 'article') return false;
+  if (start.value === value) return true;
+  if (!block.rangeEnd) return false;
+  const number = Number(value);
+  return number > Number(start.value) && number <= Number(block.rangeEnd.components[0]?.value);
 }
 
 function selectArticle(
@@ -355,7 +366,9 @@ function selectArticle(
     return { input, status: 'not_found', reason: 'The provision address was not recognized.' };
   const standaloneAdct = record.type === 'ADCT';
   const components = wanted.components.filter((part) => part.kind !== 'caput');
-  const sameAddress = (actual: ProvisionAddress) => {
+  const sameAddress = (block: TextBlock) => {
+    const actual = block.provision;
+    if (!actual) return false;
     if (
       wanted.scope &&
       provisionScope(wanted.scope, standaloneAdct) !== provisionScope(actual.scope, standaloneAdct)
@@ -365,17 +378,22 @@ function selectArticle(
       components.length === actual.components.length &&
       components.every(
         (part, i) =>
-          part.kind === actual.components[i]?.kind && part.value === actual.components[i]?.value,
+          part.kind === actual.components[i]?.kind &&
+          (part.kind === 'article'
+            ? containsArticle(block, part.value)
+            : part.value === actual.components[i]?.value),
       )
     );
   };
   const blocks = source.parsed.blocks;
   const printed = blocks.flatMap((block, index) =>
-    block.provision && block.markdown && sameAddress(block.provision)
+    block.provision && block.markdown && sameAddress(block)
       ? [
           {
             index,
-            address: block.provision,
+            address: block.rangeEnd
+              ? formatProvision(components, block.provision.scope)
+              : block.provision,
             markdown: block.markdown,
             superseded: block.superseded,
             noteOnly: block.noteOnly,
@@ -460,6 +478,7 @@ function selectArticle(
       for (; end < blocks.length; end++) {
         const next = blocks[end];
         if (!next) continue;
+        if (!annex && !next.provision && blocks[end - 1]?.groupedNote) break;
         if (next.superseded && next.provision?.key === address.key) continue;
         if (
           annex
@@ -496,7 +515,7 @@ function selectArticle(
             printed: blocks.some(
               (block) =>
                 block.provision &&
-                sameAddress(block.provision) &&
+                sameAddress(block) &&
                 scopeOf(block.provision) === scopeOf(scoped),
             ),
           })
@@ -600,7 +619,7 @@ function selectionScope(
     if (provision?.components[0]?.kind !== 'article') continue;
     const scope = provisionScope(provision.scope, standaloneAdct);
     scopes.add(scope);
-    if (provision.components[0].value === article) articleScopes.add(scope);
+    if (article && containsArticle(block, article)) articleScopes.add(scope);
   }
   const possible = articleScopes.size ? articleScopes : scopes;
   if (possible.size > 1) return undefined;
