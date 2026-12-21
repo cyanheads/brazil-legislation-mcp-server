@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.2.4](changelog/0.2.x/0.2.4.md) — 2026-12-20
+
+Select individual provisions in grouped Planalto notes, trace annex changes separately and verify LexML records without a uniform name.
+
 ## [0.2.3](changelog/0.2.x/0.2.3.md) — 2026-12-09
 
 Report whole-norm revocations, read provision status from the current text with or without struck wording, parse chained and split article numbers and penalty lines, and route federal LexML URNs through Senado and LexML.
