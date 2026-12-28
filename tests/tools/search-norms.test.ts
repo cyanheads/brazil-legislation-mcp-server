@@ -114,6 +114,18 @@ async function error(input: Record<string, unknown>, code: JsonRpcErrorCode, rea
   return result;
 }
 
+it('leaves optional empty form controls unset without removing empty array elements', async () => {
+  await seed();
+  expect(
+    await search({ query: 'dados', date_from: '', date_to: '', sort: '', ementa: '' }),
+  ).toMatchObject({
+    total: 2,
+    filters: { sort: 'relevance' },
+  });
+  await error({ types: [''] }, JsonRpcErrorCode.InvalidParams, 'invalid_arguments');
+  await error({ date_from: '2025-02-30' }, JsonRpcErrorCode.InvalidParams, 'invalid_arguments');
+});
+
 it('keeps accent-insensitive plain terms, punctuation, family filters, and page boundaries', async () => {
   await seed();
   const input = { query: 'PROTEÇÃO, dados', types: ['LEI'], sort: 'newest', limit: 1 };
@@ -319,8 +331,69 @@ it('expands vetted number pairs inside boolean terms and reports the effective v
   });
 });
 
+it('combines pasted phrases, logical operators and exclusions within alternatives', async () => {
+  await seed([...summaries, summary('60', { ementa: 'Dados and or not.' })]);
+  const ids = async (query: string) =>
+    (await search({ query, sort: 'oldest' })).rows.map((r) => r.id);
+  for (const phrase of ['“dados pessoais”', '„dados pessoais“', '«dados pessoais»']) {
+    expect(await ids(phrase)).toEqual(['10']);
+    expect(await ids(`proteção -${phrase} OR “sem ementa”`)).toEqual(['30', '40']);
+  }
+  for (const dash of ['-', '–', '—', '−', '‑', '‐']) {
+    expect(await ids(`dados ${dash}financeiros`)).toEqual(['10', '60']);
+    expect(await ids(`dados ${dash}“dados pessoais”`)).toEqual(['30', '60']);
+    expect(await ids(`dados${dash}pessoais`)).toEqual(['10', '30']);
+    expect(await ids(`dados ${dash} pessoais`)).toEqual(['10', '30']);
+  }
+  expect(await ids('dados and or not')).toEqual(['60']);
+  expect(await ids('dados AND "NOT"')).toEqual(['60']);
+  const input = { query: 'dados AND NOT “dados pessoais” OR ambien*', limit: 1, sort: 'oldest' };
+  const page = await search(input);
+  expect(page).toMatchObject({ total: 4, rows: [{ id: '20' }], next_offset: 1 });
+  expect(page.notices).toContainEqual(expect.stringContaining('NOT'));
+  expect(await search({ ...input, page_token: page.page_token, offset: 1 })).toMatchObject({
+    rows: [{ id: '30' }],
+  });
+  expect(await ids('NOT financeiros dados')).toEqual(['10', '60']);
+  expect((await search({ query: 'dados -"dados pessoais"' })).notices.join(' ')).not.toContain(
+    'NOT',
+  );
+  expect(await search({ query: '!!!' })).toMatchObject({
+    total: 0,
+    rows: [],
+    notices: [expect.stringMatching(/no searchable word/i)],
+  });
+});
+
+it('rejects a continuation from before a pasted operator changed the result set', async () => {
+  const { createHash } = await import('node:crypto');
+  await seed();
+  const query = '“meio ambiente”';
+  const sort = 'oldest' as const;
+  const { identity, generation } = await mirror.search(
+    { query, sort, limit: 1, offset: 0 },
+    AbortSignal.timeout(5000),
+  );
+  const page_token = createHash('sha256')
+    .update(JSON.stringify(['brlaw_search_norms', 'mirror', { query, sort }, identity, generation]))
+    .digest('base64url');
+  await error({ query, sort, offset: 1, page_token }, JsonRpcErrorCode.Conflict, 'page_changed');
+});
+
 it('classifies malformed operators before opening the index and supplies recovery', async () => {
   for (const query of [
+    '“dados pessoais',
+    'NOT',
+    'dados NOT',
+    'dados NOT OR pessoais',
+    'dados OR NOT pessoais',
+    'dados NOT -pessoais',
+    'dados NOT NOT pessoais',
+    'dados AND AND pessoais',
+    'dados AND',
+    'dados NOT "!!!"',
+    '-“dados pessoais”',
+    'dados –“sem fim',
     'OR dados',
     'dados OR',
     'dados OR OR lei',

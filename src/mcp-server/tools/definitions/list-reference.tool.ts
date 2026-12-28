@@ -25,7 +25,7 @@ export const listReference = tool('brlaw_list_reference', {
     {
       reason: 'invalid_reference_query',
       code: JsonRpcErrorCode.InvalidParams,
-      when: 'A query is blank or used with the overview topic.',
+      when: 'A nonempty query has no searchable text or is used with the overview topic.',
       recovery: 'Provide a nonblank query with topic types, publications, relations, or actions.',
     },
     {
@@ -124,7 +124,7 @@ export const listReference = tool('brlaw_list_reference', {
   async handler(input, ctx) {
     ctx.signal.throwIfAborted();
     const { topic, offset, limit } = input;
-    const query = input.query === undefined ? undefined : foldSearchText(input.query);
+    const query = input.query ? foldSearchText(input.query) : undefined;
     if (query === '' || (query !== undefined && topic === 'overview'))
       throw ctx.fail('invalid_reference_query', 'A nonblank query requires a vocabulary topic.');
     const ref = await getReferenceSnapshot();
@@ -179,6 +179,10 @@ export const listReference = tool('brlaw_list_reference', {
               url: 'https://www.planalto.gov.br/ccivil_03/',
             },
             { name: 'LexML Brasil', url: 'https://www.lexml.gov.br/' },
+            {
+              name: 'Congresso Nacional, Normas.leg.br (CC BY 4.0)',
+              url: 'https://normas.leg.br/',
+            },
           ],
           text_notice:
             'Texts are reformatted. The official Diário Oficial da União publication takes precedence.',

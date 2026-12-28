@@ -223,10 +223,11 @@ it('adds missing provisions and reference-only acts once, preserving raw labels 
   expect(grouped.structuredContent).toMatchObject({
     total: 1,
     limit: 200,
+    relations: [{ act_id: '31172769' }],
     rows: [
       {
         address: 'Art. 26, § 1º, III',
-        acts: [expect.objectContaining({ act_id: '31172769' })],
+        acts: [expect.objectContaining({ relation: 0 })],
       },
     ],
   });

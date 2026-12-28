@@ -85,7 +85,7 @@ type NicknameQuery = { nickname: string };
 
 export type CandidateQuery =
   | { id: string }
-  | (NicknameQuery & { fallback?: (NicknameQuery | { id: string }) & { years: number[] } })
+  | (NicknameQuery & { fallback?: NicknameQuery & { aliasId?: string; years: number[] } })
   | {
       types: string[];
       number?: string;
@@ -385,7 +385,10 @@ export function createLegislationMirror({
           }
           // A valid pre-expansion continuation must keep its original matches and rank.
           const compiled =
-            query.query && expanded?.expansions.length && literalContinuation?.(data)
+            query.query &&
+            expanded?.expansions.length &&
+            !expanded.reinterpreted &&
+            literalContinuation?.(data)
               ? compileSearchQuery(query.query, false)
               : expanded;
           const { rows, total } = queryRows(
@@ -401,7 +404,11 @@ export function createLegislationMirror({
             coverage: indexed,
             identity: data.identity,
             generation: data.generation,
-            ...(compiled?.expansions.length && { expandedMatch: compiled.match }),
+            ...((compiled?.expansions.length || compiled?.reinterpreted) && {
+              tokenMatch: compiled.match,
+            }),
+            usedNot: compiled?.usedNot,
+            noWords: compiled?.noWords,
             expansions: compiled?.expansions ?? [],
           };
         });
@@ -427,17 +434,23 @@ export function createLegislationMirror({
           const { completedAt } = readState(db);
           const exact = candidateRows(db, query);
           const fallback = 'nickname' in query && exact.length === 0 ? query.fallback : undefined;
-          const base = fallback ? candidateRows(db, fallback) : exact;
-          const rows = fallback
-            ? base.filter(({ date_signed }) =>
-                fallback.years.includes(Number(date_signed.slice(0, 4))),
-              )
-            : exact;
+          let rows = exact;
+          let fallbackYearMiss = false;
+          if (fallback) {
+            const inYear = (row: NormSummary) =>
+              fallback.years.includes(Number(row.date_signed.slice(0, 4)));
+            const alias = fallback.aliasId ? candidateRows(db, { id: fallback.aliasId }) : [];
+            rows = alias.filter(inYear);
+            if (!rows.length) {
+              rows = candidateRows(db, fallback).filter(inYear);
+              fallbackYearMiss = alias.length > 0 && rows.length === 0;
+            }
+          }
           return {
             rows,
             ...(fallback && {
               matchedFallback: true,
-              fallbackYearMiss: base.length > 0 && rows.length === 0,
+              fallbackYearMiss,
             }),
             coverage: {
               ...(bounds &&

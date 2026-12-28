@@ -1,6 +1,7 @@
 /** @fileoverview Canonical matching for printed and Senado provision addresses. */
 import { expect, it } from 'vitest';
 import { parseProvision } from '@/domain/citations/provision.js';
+import { parseRequest } from '@/domain/citations/resolve.js';
 import { cpuPerCallMicros, expectLinearGrowth, fill } from '../../helpers/cpu-timing.js';
 
 it('keeps standalone annexes and rejects intervening prose', () => {
@@ -9,6 +10,40 @@ it('keeps standalone annexes and rejects intervening prose', () => {
   expect(parseProvision('Anexo 1 texto Art. 337')).toBeUndefined();
   expect(parseProvision('Anexo 1Art. 337')).toBeUndefined();
   expect(parseProvision('CF Art. 337')).toBeUndefined();
+});
+
+it.each([
+  ['art. 5º CF/1988', 'CF/1988', 'Art. 5º'],
+  ['CF, art. 5º, CC', 'CF', 'Art. 5º, CC'],
+  ['ADCT, art. 5º, CC', 'ADCT', 'Art. 5º, CC'],
+  ['LGPD, § 2º do art. 7º', 'LGPD', 'Art. 7º, § 2º'],
+  ['art. 5º, inc. X, CF', 'CF', 'Art. 5º, X'],
+  ['art. 5º, alínea “c”, LGPD', 'LGPD', 'Art. 5º, alínea c'],
+  ['Anexo II, Art. 2, LGPD', 'LGPD', 'ANEXO II, Art. 2º'],
+])('separates the nickname and complete address of %s', (input, nickname, address) => {
+  expect(parseRequest(input, false)).toMatchObject({
+    parsed: { kind: 'nickname', nickname },
+    provisionAddress: { address },
+  });
+});
+
+it.each([
+  'alínea “b” do inc. II do art. 4º',
+  'Art. 4º, inc. II, alínea “b”',
+  'Art. 4º, inc. II, alínea ‘b’',
+  "Art. 4º, inc. II, alínea 'b'",
+  'Art. 4º, inc. II, alínea "b"',
+])('reads %s as a complete address', (input) => {
+  expect(parseProvision(input)?.address).toBe('Art. 4º, II, alínea b');
+});
+
+it.each([
+  'alínea "b” do inciso II do art. 4º',
+  'alínea b inciso II do art. 4º',
+  '§ 2º do inciso I',
+  'caput do § 2º',
+])('rejects %s', (input) => {
+  expect(parseProvision(input)).toBeUndefined();
 });
 
 it.each([
@@ -37,7 +72,7 @@ it('keeps inserted suffixes and each component of an annex-scoped address', () =
   expect(parseProvision('Anexo II, Art. 05º-A, § 02º-B, Inciso 4-A, alínea c, item 12')).toEqual({
     scope: 'ANEXO II',
     address: 'ANEXO II, Art. 5º-A, § 2º-B, IV-A, alínea c, item 12',
-    key: 'ANEXO II/article:5-A/paragraph:2-B/inciso:4-A/alinea:c/item:12',
+    key: 'ANEXO 2/article:5-A/paragraph:2-B/inciso:4-A/alinea:c/item:12',
     components: [
       { kind: 'article', value: '5-A' },
       { kind: 'paragraph', value: '2-B' },
@@ -252,7 +287,7 @@ it('keeps a chained article distinct from its base article and its siblings', ()
 
 it.each([
   ['399211, ANEXO, Art. 337', { kind: 'id', id: '399211' }, 'ANEXO/article:337'],
-  ['399211, Annex I Article 337', { kind: 'id', id: '399211' }, 'ANEXO I/article:337'],
+  ['399211, Annex I Article 337', { kind: 'id', id: '399211' }, 'ANEXO 1/article:337'],
   [
     'Schedule A Art. 5 do Código Penal',
     { kind: 'nickname', nickname: 'Código Penal' },
@@ -269,8 +304,7 @@ it.each([
     { kind: 'nickname', nickname: 'Código Penal' },
     '/article:359-M-A',
   ],
-])('separates the provision from the norm in %s', async (selector, parsed, key) => {
-  const { parseRequest } = await import('@/domain/citations/resolve.js');
+])('separates the provision from the norm in %s', (selector, parsed, key) => {
   expect(parseRequest(selector, true)).toMatchObject({ parsed, provisionAddress: { key } });
 });
 
@@ -297,6 +331,21 @@ const selectorShapes: [string, (characters: number) => string, number][] = [
   ['a bare alínea before a long space run', (n) => `Art. 1, I, a${fill(' ', n)}- x`, 5_000],
 ];
 
+it.each([
+  ['repeated caputs', ', caput'],
+  ['spaced suffix chain', ' - a'],
+  ['opening quotes', '“'],
+  ['line break at the end', '§1 x'],
+  ['line breaks throughout', '  \r\n'],
+  ['overlapping connectors', ' de '],
+  ['unclosed ordinal date', '1'],
+])('scans a leading address with %s in linear time', { timeout: 0 }, (_name, unit) => {
+  expectLinear((characters) => {
+    const input = `Art. 5º${fill(unit, characters)}!\ny`;
+    return cpuPerCallMicros(() => parseRequest(input, false));
+  }, 5_000);
+});
+
 /** Every shape is also held to 1 µs of CPU per character on an 80k-character selector. */
 function expectLinear(time: (characters: number) => number, base: number) {
   expectLinearGrowth(time, base);
@@ -316,8 +365,7 @@ it.each(selectorShapes)(
 it.each(selectorShapes)(
   'parses a citation whose provision has %s in time linear in its length',
   { timeout: 0 },
-  async (_shape, build, base) => {
-    const { parseRequest } = await import('@/domain/citations/resolve.js');
+  (_shape, build, base) => {
     expectLinear((characters) => {
       const selector = `527942, ${build(characters)}`;
       return cpuPerCallMicros(() => parseRequest(selector, true));

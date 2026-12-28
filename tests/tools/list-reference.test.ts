@@ -35,6 +35,19 @@ async function call(input: Input) {
   return tool.output.parse(result.structuredContent);
 }
 
+it('treats empty form values as absent on the overview and vocabulary pages', async () => {
+  const form: Record<string, unknown> = { topic: '', query: '' };
+  const overview = await runToolContract(tool, form);
+  expect(overview.structuredContent).toMatchObject({ topic: 'overview', rows: [] });
+  const first = await call({ topic: 'types', query: '', limit: 1 });
+  expect(first).toMatchObject({ total: 152, next_offset: 1 });
+  expect(
+    await call({ topic: 'types', offset: 1, limit: 1, page_token: first.page_token }),
+  ).toMatchObject({
+    rows: [{ code: '36606984' }],
+  });
+});
+
 it('continues with a token issued by the original unfiltered vocabulary contract', async () => {
   const first = await call({ topic: 'types', limit: 1 });
   const identity = ['brlaw_list_reference', 'types', first.snapshot];

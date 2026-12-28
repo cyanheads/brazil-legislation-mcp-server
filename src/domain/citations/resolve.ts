@@ -13,17 +13,19 @@ import {
   type NormSummary,
   normSummarySchema,
 } from '../../services/senado/types.js';
-import { parseProvision } from './provision.js';
+import { articleFirst, parseProvision } from './provision.js';
 
 const types = new Map(
   Object.entries({
     lei: 'LEI',
+    'l.': 'LEI',
     'lei federal': 'LEI',
     'lei ordinaria': 'LEI',
     'lei complementar': 'LCP',
     lc: 'LCP',
     lcp: 'LCP',
     'decreto-lei': 'DEL',
+    'dec-lei': 'DEL',
     'decreto lei': 'DEL',
     dl: 'DEL',
     del: 'DEL',
@@ -75,6 +77,23 @@ export function citationType(label: string): string | undefined {
 const aliases = new Map(
   Object.entries({
     lgpd: '27457334',
+    ldb: '551270',
+    ldben: '551270',
+    'lei de diretrizes e bases da educacao': '551270',
+    'lei de diretrizes e bases da educacao nacional': '551270',
+    'lei das eleicoes': '551380',
+    lrf: '572856',
+    lep: '549086',
+    'lei de improbidade administrativa': '550305',
+    'lei das s.a.': '548280',
+    'lei do fgts': '549912',
+    'lei das estatais': '602528',
+    'lei de crimes ambientais': '551481',
+    'pacote anticrime': '31865675',
+    'nova lei de licitacoes': '33382036',
+    'novo cpc': '584917',
+    constituicao: '579494',
+    'constituicao da republica': '579494',
     'codigo penal': '527942',
     'constituicao federal': '579494',
     'constituicao de 1988': '579494',
@@ -116,9 +135,9 @@ function writtenDate(value: string) {
   const full = writtenDatePattern.exec(value);
   if (full?.[1] && full[2] && full[3])
     return calendarDate(full[1].replace(/[º°o]$/u, ''), monthNames.indexOf(full[2]) + 1, full[3]);
-  const numeric = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/u.exec(value);
-  if (numeric?.[1] && numeric[2] && numeric[3])
-    return calendarDate(numeric[1], Number(numeric[2]), numeric[3]);
+  const numeric = /^(1[º°o]|\d{1,2})([/.-])(\d{1,2})\2(\d{4})$/u.exec(value);
+  if (numeric?.[1] && numeric[3] && numeric[4])
+    return calendarDate(numeric[1].replace(/[º°o]$/u, ''), Number(numeric[3]), numeric[4]);
   return;
 }
 
@@ -153,7 +172,9 @@ const invalidYear = { kind: 'invalid', reason: 'invalid_year' } as const;
 const beforeSenado = (year: string) => Number(year) < 1000;
 
 function parseSelector(selector: string, allowId: boolean): Parsed {
-  const value = foldSearchText(selector);
+  const value = foldSearchText(selector)
+    .replace(/^(decreto|dec\.?)[‐‑‒–—−]lei /u, '$1-lei ')
+    .replace(/^([a-z]{2,})\.(?=[ -])/u, '$1');
   if (!value) return { kind: 'invalid', reason: 'empty_selector' };
   if (/^\d+$/u.test(value))
     return allowId ? { kind: 'id', id: value } : { kind: 'invalid', reason: 'missing_type' };
@@ -267,10 +288,12 @@ const nicknameIndexUnavailable = {
 } as const;
 
 function nicknameYear(nickname: string) {
-  const suffix = /^(.+?)\s*\/\s*(\d{2}|\d{4})$/u.exec(nickname);
-  if (!suffix?.[1] || !suffix[2]) return;
+  // foldSearchText has already collapsed whitespace to a single space.
+  const suffix = /^(.+?)(?: ?\/ ?(\d{2}|\d{4})| de (\d{4}))$/u.exec(nickname);
+  const year = suffix?.[2] ?? suffix?.[3];
+  if (!suffix?.[1] || !year) return;
   const base = suffix[1];
-  const years = candidateYears(suffix[2]);
+  const years = candidateYears(year);
   return { base, years, id: aliases.get(base) };
 }
 
@@ -280,7 +303,32 @@ async function resolveNickname<T = never>(
   options?: MetadataOptions,
   fromIndex?: (indexed: NonNullable<Awaited<ReturnType<typeof mirror.findCandidates>>>) => T,
 ) {
-  const folded = foldSearchText(nickname);
+  let folded = foldSearchText(nickname);
+  if (!aliases.has(folded) && /[.,;:]$/u.test(folded)) {
+    const plain = trimPunctuation(nickname);
+    const dotted = `${plain}.`;
+    // A final period may belong to the source name even before pasted punctuation.
+    const spellings =
+      nickname !== dotted && nickname.startsWith(dotted) ? [nickname, dotted] : [nickname];
+    for (const spelling of spellings) {
+      const alias = aliases.get(foldSearchText(spelling));
+      const exact = await mirror.findCandidates(
+        alias ? { id: alias } : { nickname: spelling },
+        signal,
+      );
+      if (exact?.rows.length && fromIndex) return fromIndex(exact);
+      if (alias) return choose(await detail({ kind: 'id', id: alias }, signal, options));
+      if (exact?.rows.length)
+        return resolveCandidates(
+          exact.rows,
+          signal,
+          (record) => matchesNickname(record.nicknames, spelling),
+          options,
+        );
+    }
+    nickname = plain;
+    folded = foldSearchText(nickname);
+  }
   const id = aliases.get(folded);
   if (id && !fromIndex) return choose(await detail({ kind: 'id', id }, signal, options));
   const qualifier = id ? undefined : nicknameYear(folded);
@@ -291,7 +339,8 @@ async function resolveNickname<T = never>(
           nickname,
           ...(qualifier && {
             fallback: {
-              ...(qualifier.id ? { id: qualifier.id } : { nickname: qualifier.base }),
+              nickname: qualifier.base,
+              ...(qualifier.id && { aliasId: qualifier.id }),
               years: qualifier.years,
             },
           }),
@@ -306,9 +355,7 @@ async function resolveNickname<T = never>(
         signal,
         (record) =>
           qualifier.years.includes(Number(record.date_signed.slice(0, 4))) &&
-          (qualifier.id
-            ? record.id === qualifier.id
-            : matchesNickname(record.nicknames, qualifier.base)),
+          (record.id === qualifier.id || matchesNickname(record.nicknames, qualifier.base)),
         options,
       );
     }
@@ -321,11 +368,15 @@ async function resolveNickname<T = never>(
   }
   if (id) return choose(await detail({ kind: 'id', id }, signal, options));
   if (qualifier?.id && !indexed?.fallbackYearMiss) {
-    return choose(
+    const live = choose(
       (await detail({ kind: 'id', id: qualifier.id }, signal, options)).filter(({ date_signed }) =>
         qualifier.years.includes(Number(date_signed.slice(0, 4))),
       ),
     );
+    // CF and CRFB identify the 1988 Constitution. Other names may belong to an older act.
+    if (!live.found && !indexed && qualifier.base !== 'cf' && qualifier.base !== 'crfb')
+      return nicknameIndexUnavailable;
+    return live;
   }
   return indexed ? choose([]) : nicknameIndexUnavailable;
 }
@@ -446,7 +497,27 @@ async function resolveCandidates(
 
 const multipleProvisions = { kind: 'invalid', reason: 'unsupported_multiple_provisions' } as const;
 
+function trimPunctuation(value: string) {
+  let end = value.length;
+  while (end && '.,;:'.includes(value.charAt(end - 1))) end--;
+  return value.slice(0, end).trimEnd();
+}
+
+function unwrap(value: string) {
+  const pair = value.charAt(0) + value.slice(-1);
+  return value.length >= 2 && ['""', "''", '“”', '‘’'].includes(pair)
+    ? value.slice(1, -1).trim()
+    : value;
+}
+
 function parseNorm(selector: string, allowId: boolean) {
+  selector = unwrap(selector.trim());
+  const plain = trimPunctuation(selector);
+  // Retain a nickname's final period for the index, and delimiters inside work URNs.
+  if (plain !== selector && !/^urn:/iu.test(selector)) {
+    const parsed = parseSelector(plain, allowId);
+    if (parsed.kind !== 'nickname' || plain.endsWith(')')) selector = plain;
+  }
   const closing = selector.endsWith(')') ? selector.lastIndexOf('(') : -1;
   if (closing > 0 && /\s/u.test(selector.charAt(closing - 1))) {
     const qualifier = selector.slice(closing + 1, -1);
@@ -458,27 +529,78 @@ function parseNorm(selector: string, allowId: boolean) {
   return parseSelector(selector, allowId);
 }
 
+/** A coordinated list needs a second unit, not merely an "e" inside a nickname. */
+function multipleAddresses(text: string) {
+  return (
+    /§§|(?:\d[º°o]?|\b[ivxlcdm]+|-[a-z]+|\b[a-z]) (?:e|a|até|ou) (?:art(?:igo)?\.? ?\d|§|inc(?:iso|\.) |al[ií]nea |item |\d|[ivxlcdm]+\b|[a-z]\b)/iu.test(
+      text,
+    ) ||
+    /[,;] *(?:art(?:igo)?\.? *\d|anexo\b)/iu.test(
+      text.replace(/^(?:anexo|adct|cf|texto principal)\b[^,;]*[,;] */iu, ''),
+    )
+  );
+}
+
 /** Parse a citation without I/O. A provision is retained only when its whole address parses. */
 export function parseRequest(selector: string, allowId: boolean) {
-  selector = selector.trim();
+  selector = selector.trim().replace(/\s+/gu, ' ');
+  const plain = trimPunctuation(selector);
+  const unquoted = unwrap(plain);
+  if (unquoted !== plain) selector = unquoted;
+  const ordered = articleFirst(selector);
+  if (!ordered && selector) return { parsed: parseNorm(selector, allowId) };
+  selector = ordered ?? selector;
   const provisionStart =
     /(?:(?:adct|cf|texto principal)\s*[,;:]\s*)?(?:art(?:igo|icle)?\.?\s*\d|(?:anexo|annex(?:e)?|schedule)\b)/iuy;
-  const pluralStart = /(?:arts\.?|artigos)\s+\d/iuy;
+  const pluralStart = /(?:arts\.?|artigos)\s+\d|§§/iuy;
+  const unitStart = /(?:§|par[aá]grafo\b|inc(?:iso\b|\.)|al[ií]nea\b|item\b|caput\b)/iuy;
   if (pluralStart.test(selector)) return { parsed: multipleProvisions };
   if (provisionStart.test(selector)) {
-    const connector = /(?:da|do|de|das|dos)\s+/iuy;
-    const adct = /ADCT\b/iuy;
-    for (const gap of selector.matchAll(/\s+/gu)) {
-      connector.lastIndex = gap.index + gap[0].length;
-      if (!connector.test(selector)) continue;
-      adct.lastIndex = connector.lastIndex;
-      if (adct.test(selector) && adct.lastIndex !== selector.length) continue;
-      const provision = parseProvision(selector.slice(0, gap.index));
+    const connector = / (?:da|do|de(?! \d{4}[.,;:]?$)|das|dos) (?!ADCT )/iu.exec(selector);
+    const leading = connector ? selector.slice(0, connector.index) : selector;
+    if (multipleAddresses(leading)) return { parsed: multipleProvisions };
+    if (connector) {
+      const provision = parseProvision(leading);
       if (provision)
         return {
-          parsed: parseNorm(selector.slice(connector.lastIndex), allowId),
+          parsed: parseNorm(selector.slice(connector.index + connector[0].length), allowId),
           provisionAddress: provision,
         };
+    }
+    /**
+     * Skip component boundaries in one pass. Re-parsing at every spaced suffix in
+     * a long chain would rescan both the article and the remaining selector.
+     */
+    const boundary = /[,;][,; ]*| [-‐‑‒–—−] | (?=[a-z])/giu;
+    const component =
+      /^(?:§|\d|[ivxlcdm]+\b|[a-z]\b|inc(?:iso|\.) |par[aá]grafo |al[ií]nea |caput\b|item |art(?:igo|icle)?\.? ?\d|[uú]nico\b)/iu;
+    const startsWithNorm = /^(?:cf|adct) *[,;:]/iu.test(selector);
+    for (const gap of selector.matchAll(boundary)) {
+      if (startsWithNorm) break;
+      const end = gap.index + gap[0].length;
+      const rest = selector.slice(end);
+      if (!rest) break;
+      /**
+       * CC and CM name codes. An incidental nickname such as III in Lei Antitruste (III)
+       * cannot supply a missing norm when the complete address already reads as an inciso.
+       */
+      if (component.test(rest) && !/^L\. /iu.test(rest)) {
+        if (gap[0] === ' ' || !/^[ivxlcdm]{2,}(?: ?\/ ?\d{2,4}| de \d{4})?[.,;:]?$/iu.test(rest))
+          continue;
+        if (!/^c[cm][.,;:]?$/iu.test(rest) && parseProvision(trimPunctuation(selector))) continue;
+      }
+      const provision = parseProvision(selector.slice(0, gap.index));
+      if (!provision) break;
+      const parsed = parseNorm(rest, allowId);
+      const folded = foldSearchText(trimPunctuation(rest));
+      if (
+        gap[0] !== ' ' ||
+        parsed.kind === 'citation' ||
+        aliases.has(folded) ||
+        aliases.has(foldSearchText(rest)) ||
+        nicknameYear(folded)?.id
+      )
+        return { parsed, provisionAddress: provision };
       break;
     }
   }
@@ -487,11 +609,14 @@ export function parseRequest(selector: string, allowId: boolean) {
     provisionStart.lastIndex = start;
     pluralStart.lastIndex = start;
     if (pluralStart.test(selector)) return { parsed: multipleProvisions };
-    if (!provisionStart.test(selector)) continue;
-    const provision = parseProvision(selector.slice(start));
+    unitStart.lastIndex = start;
+    if (!provisionStart.test(selector) && !unitStart.test(selector)) continue;
+    const tail = trimPunctuation(selector.slice(start));
+    if (multipleAddresses(tail)) return { parsed: multipleProvisions };
+    const provision = parseProvision(tail);
     if (provision)
       return {
-        parsed: parseNorm(selector.slice(0, match.index), allowId),
+        parsed: parseNorm(selector.slice(0, match.index).replace(/ [-‐‑‒–—−]$/u, ''), allowId),
         provisionAddress: provision,
       };
     break;

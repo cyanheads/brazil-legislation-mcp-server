@@ -76,6 +76,22 @@ function numberOrRoman(value: string): string | undefined {
   return undefined;
 }
 
+function annexValue(value: string): string {
+  return /^[UÚ]NICO$/.test(value) ? '' : (numberOrRoman(value) ?? value);
+}
+
+/** Compare annex placements without rewriting their printed address. */
+export function scopeKey(scope: string | undefined): string | undefined {
+  if (!scope?.startsWith('ANEXO ')) return scope;
+  const value = annexValue(scope.slice(6));
+  return value ? `ANEXO ${value}` : 'ANEXO';
+}
+
+/** Annex spelling is retained on the component for display. */
+export function componentValue({ kind, value }: ProvisionComponent): string {
+  return kind === 'annex' ? annexValue(value) : value;
+}
+
 function formatComponent({ kind, value }: ProvisionComponent): string {
   const [number, suffix] = splitSuffix(value);
   const numeric = Number(number);
@@ -110,7 +126,10 @@ export function formatProvision(
   const address = components.map(formatComponent).join(', ');
   return {
     address: scope ? `${scope}, ${address}` : address,
-    key: [scope ?? '', ...components.map((part) => `${part.kind}:${part.value}`)].join('/'),
+    key: [
+      scopeKey(scope) ?? '',
+      ...components.map((part) => `${part.kind}:${componentValue(part)}`),
+    ].join('/'),
     ...(scope ? { scope } : {}),
     components,
   };
@@ -120,7 +139,7 @@ export function formatProvision(
 export const articleNumberPattern = String.raw`(?:\d{1,3}(?:\.\d{3})+|\d+)(?!\d|\.\d)`;
 
 /** Words the grammar reads as components. One is never an inserted suffix (`Art. 5º - caput`). */
-const componentWord = String.raw`(?:apenas|caput|pena|penalidade|infra[cç][aã]o|par[aá]grafo|al[ií]nea|inciso|item)\b`;
+const componentWord = String.raw`(?:apenas|caput|pena|penalidade|infra[cç][aã]o|par[aá]grafo|al[ií]nea|inc(?:iso)?|item)\b`;
 /** The hyphen before an inserted letter suffix (`55-A`, `55 – A`), which spacing can surround. */
 const suffixHyphen = String.raw`\s*[-‑–]\s*(?!${componentWord})`;
 /** Separators between components. A hyphen separates only when a component word follows it. */
@@ -137,9 +156,14 @@ const article = new RegExp(
   String.raw`^(?:art(?:igo|icle)?\.?\s*)?(${articleNumberPattern})(?:\s*[º°o])?((?:\s*[-‑–]\s*[a-z]+\b)*)`,
   'i',
 );
-const annex = /^(?:anexo|annex(?:e)?|schedule)\b(?:\s+([0-9]+|[IVXLCDM]+|[A-Z])\b)?/i;
+/** Heading titles can follow a spaced dash. Only an attached suffix belongs to the number. */
+export const annexHeading =
+  /^(?:anexo|annex(?:e)?|schedule)\b(?:\s+((?:[0-9]+|[IVXLCDM]+)(?:-[A-Z]{1,2})?|[A-Z]|[UÚ]NICO)\b)?/i;
 // Senado omits the delimiter before an explicit article. A bare number can be an annex item.
-const annexQualifier = new RegExp(String.raw`${annex.source}(?:\s*[,;:]\s*|\s+(?=art))`, 'i');
+const annexQualifier = new RegExp(
+  String.raw`${annexHeading.source}(?:\s*[,;:]\s*|\s+(?=art))`,
+  'i',
+);
 const tails: [ProvisionKind, RegExp][] = [
   ['paragraph', /^par[aá]grafo\s+[uú]nico\b/i],
   [
@@ -153,10 +177,11 @@ const tails: [ProvisionKind, RegExp][] = [
   ['penalty', /^(?:pena(?:\s*\/\s*penalidade)?|penalidade)\b/i],
   ['infraction', /^infra[cç][aã]o\b/i],
   ['alinea', /^(?:al[ií]nea\s+([a-z])\b|([a-z])\))/i],
+  ['alinea', /^al[ií]nea\s+("[a-z]"|'[a-z]'|“[a-z]”|‘[a-z]’)/i],
   [
     'inciso',
     new RegExp(
-      String.raw`^(?:inciso\s+([0-9]+|[IVXLCDM]+)|([IVXLCDM]+))\b(?:${suffixHyphen}([a-z]+)\b)?`,
+      String.raw`^(?:inc(?:iso|\.)\s+([0-9]+|[IVXLCDM]+)|([IVXLCDM]+))\b(?:${suffixHyphen}([a-z]+)\b)?`,
       'i',
     ),
   ],
@@ -186,9 +211,35 @@ function bareLetter(value: string): RegExpExecArray | null {
   return hyphenComponent.test(value) ? /^([a-z])/.exec(value) : null;
 }
 
+/** Reorder a unit-first address, leaving the norm after its article or annex untouched. */
+export function articleFirst(input: string): string | undefined {
+  if (!/^(?:§|par[aá]grafo\b|inc(?:iso\b|\.)|al[ií]nea\b|item\b|caput\b)/i.test(input))
+    return input;
+  const units: string[] = [];
+  let remaining = input;
+  // Each connector must follow one complete unit. Never drop text between levels.
+  for (;;) {
+    const part = tails
+      .values()
+      .map(([, pattern]) => pattern.exec(remaining))
+      .find(Boolean);
+    if (!part) return;
+    const connector = /^\s*(?:d[ao]s?|de)\s+/i.exec(remaining.slice(part[0].length));
+    if (!connector) return;
+    units.push(part[0].trimEnd());
+    remaining = remaining.slice(part[0].length + connector[0].length);
+    const root = /^(?:art(?:igo|icle)?\.?\s*\d)/i.test(remaining)
+      ? article.exec(remaining)
+      : annexHeading.exec(remaining);
+    if (root) return `${root[0]}, ${units.reverse().join(', ')}${remaining.slice(root[0].length)}`;
+  }
+}
+
 /** Parse a complete address, keeping free-form labels available to callers via the original input. */
 export function parseProvision(input: string): ProvisionAddress | undefined {
-  let value = input.trim().replace(/\.$/, '');
+  const ordered = articleFirst(input.trim().replace(/\.$/, ''));
+  if (!ordered) return;
+  let value = ordered;
   const explicit = /^(ADCT|CF|Texto principal)\s*[,;:]\s*/i.exec(value);
   const qualified = explicit ?? annexQualifier.exec(value);
   let scope: string | undefined;
@@ -206,7 +257,7 @@ export function parseProvision(input: string): ProvisionAddress | undefined {
   }
 
   const articleMatch = article.exec(value);
-  const start = articleMatch ?? annex.exec(value);
+  const start = articleMatch ?? annexHeading.exec(value);
   if (!start) return;
   const chain = articleMatch?.[2] ?? '';
   const chainStart = start[0].length - chain.length;
@@ -260,7 +311,9 @@ export function parseProvision(input: string): ProvisionAddress | undefined {
     const normalized =
       kind === 'inciso' || (kind === 'paragraph' && token !== 'unique')
         ? numberOrRoman(token)
-        : token.toLowerCase();
+        : kind === 'alinea' && token.length === 3
+          ? token.charAt(1).toLowerCase()
+          : token.toLowerCase();
     if (normalized === undefined) return;
     if (kind !== 'caput' || !rest) components.push({ kind, value: normalized });
     value = rest;

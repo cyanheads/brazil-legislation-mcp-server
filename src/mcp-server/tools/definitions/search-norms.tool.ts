@@ -57,7 +57,7 @@ export const searchNorms = tool('brlaw_search_norms', {
       thrownBy: 'service',
       when: 'The search expression has malformed operators or exceeds the index expression limit.',
       recovery:
-        'Simplify the query. Put positive terms on both sides of OR, close quoted phrases, and attach * or - to a single word.',
+        'Include a positive term on each side of OR. Close phrases, use AND between terms, NOT or - before a word or phrase, and * only after a single positive word.',
     },
     {
       reason: 'invalid_number',
@@ -106,7 +106,7 @@ export const searchNorms = tool('brlaw_search_norms', {
   ],
   input: z.object({
     query: optionalText.describe(
-      'Accent-insensitive Portuguese search in ementas and nicknames. Separate required words with spaces and use uppercase OR between alternatives. Positive plain terms may match vetted singular and plural forms. Double-quote a word to keep it literal or a phrase to require adjacency. Use word* for a prefix and -word for a literal exclusion within its alternative. Each alternative requires at least one positive term.',
+      'Accent-insensitive Portuguese search in ementas and nicknames. Spaces or AND require both terms. OR separates alternatives, each with a positive term. Plain positive words can match singular and plural forms. Double quotes (also “…” or «…») keep words literal and adjacent. Use word* for a prefix. NOT word, -word and -"two words" exclude literal matches within one alternative. Operators are uppercase. A leading dash attached to a term also excludes it.',
     ),
     types: z
       .array(z.string().trim().min(1))
@@ -300,6 +300,10 @@ export const searchNorms = tool('brlaw_search_norms', {
       });
     const { observed_years: _, ...coverage } = page.coverage;
     const notices = [...typeNotices];
+    if (page.usedNot)
+      notices.push('Read uppercase NOT as a literal exclusion within its OR alternative.');
+    if (page.noWords)
+      notices.push('No searchable word was found. Enter a word or a quoted phrase.');
     if (page.expansions.length)
       notices.push(`Expanded Portuguese number forms: ${page.expansions.join(', ')}.`);
     if (fallback) notices.push(fallback.notice);
@@ -314,11 +318,11 @@ export const searchNorms = tool('brlaw_search_norms', {
           ...mirrorIdentity,
           page.identity,
           page.generation,
-          ...(page.expandedMatch ? [page.expandedMatch] : []),
+          ...(page.tokenMatch ? [page.tokenMatch] : []),
         ],
         page.total,
         page.rows.length,
-        page.total ? notices : [...notices, empty],
+        page.total || page.noWords ? notices : [...notices, empty],
       ),
     };
   },
