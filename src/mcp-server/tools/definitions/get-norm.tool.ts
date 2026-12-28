@@ -8,6 +8,7 @@ import { normSummarySchema } from '../../../services/senado/types.js';
 import {
   annotations,
   jsonContent,
+  lexmlResult,
   missFields,
   normInput,
   publicationVersion,
@@ -92,6 +93,7 @@ export const getNorm = tool('brlaw_get_norm', {
   }),
   output: z.object({
     ...missFields,
+    lexml: lexmlResult.optional(),
     truncated: z
       .boolean()
       .optional()

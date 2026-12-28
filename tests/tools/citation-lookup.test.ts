@@ -98,6 +98,89 @@ it('keeps one ordered row per accepted input and preserves the unprocessed tail'
   expect(result.unprocessed).toEqual(['']);
 });
 
+it('round-trips printed annex labels across selection, notices and history pages', async () => {
+  const { getChanges } = await import('@/mcp-server/tools/definitions/get-changes.tool.js');
+  const { getText } = await import('@/mcp-server/tools/definitions/get-text.tool.js');
+  const documento = {
+    id: lgpd.id,
+    identificacao: identity,
+    publicacoes: {
+      publicacao: {
+        id: '27457354',
+        idBinario: '27457731',
+        tipo: 'PUB',
+        dispositivo: 'Publicação Original',
+        temTexto: 'S',
+        data: '15/08/2018',
+      },
+    },
+    vides: {
+      vide: ['Anexo 4-A  ', 'Anexo IV-A Art. 2', 'Anexo 4-A Art. 2', 'Anexo 4', 'Anexo 4-B'].map(
+        (dispositivo, index) => ({
+          codnormaposterior: String(100 + index),
+          nomeNormaPosterior: `Lei nº ${100 + index}`,
+          datAssinatura: '01/01/2022',
+          comentario: 'Declaração de Alteração Permanente',
+          itens: { item: { dispositivo, comentario: 'Alteração' } },
+        }),
+      ),
+    },
+  };
+  network({
+    [`${api}${lgpd.id}.json`]: () =>
+      Response.json({ DetalheDocumento: { documentos: { documento } } }),
+    'https://legis.senado.leg.br/norma/27457334/publicacao/27457731': () =>
+      new Response(
+        '<html xmlns:o="urn:schemas-microsoft-com:office:office"><body><p>Art. 1º Principal.</p><p>ANEXO IV</p><p>Texto.</p><p>ANEXO IV-A</p><p>Art. 2º Inserção.</p><p>ANEXO IV-B</p><p>Outro.</p></body></html>',
+      ),
+  });
+  function parity(result: Awaited<ReturnType<typeof runToolContract>>) {
+    const block = result.content[0];
+    if (block?.type !== 'text') throw new Error('Expected text.');
+    expect(result.isError, block.text).not.toBe(true);
+    expect(JSON.parse(block.text)).toEqual(JSON.parse(JSON.stringify(result.structuredContent)));
+    return result.structuredContent;
+  }
+  const norm = 'LGPD, Anexo IV-A';
+  const first = getChanges.output.parse(
+    parity(await runToolContract(getChanges, { norm, limit: 1 })),
+  );
+  expect(first).toMatchObject({
+    total: 3,
+    next_offset: 1,
+    rows: [{ items: [{ address: 'Anexo 4-A', senado_address: 'Anexo 4-A  ' }] }],
+  });
+  for (const offset of [1, 2, 3]) {
+    const result = parity(
+      await runToolContract(getChanges, {
+        norm: 'LGPD, Anexo 4-A',
+        limit: 1,
+        offset,
+        page_token: first.page_token,
+      }),
+    );
+    expect(result).toMatchObject({
+      total: 3,
+      offset,
+      rows: offset === 3 ? [] : [{ act_id: String(100 + offset) }],
+    });
+  }
+  expect(parity(await runToolContract(getChanges, { norm, view: 'by_article' }))).toMatchObject({
+    total: 2,
+  });
+  expect(parity(await runToolContract(getChanges, { norm: 'LGPD, Art. 2' }))).toMatchObject({
+    total: 0,
+    notices: [expect.stringMatching(/ANEXO (IV|4)-A, Art\. 2º/)],
+  });
+  expect(
+    parity(await runToolContract(getText, { norm: 'LGPD, Anexo 4-A', version: 'as_published' })),
+  ).toMatchObject({
+    selections: [
+      { status: 'found', address: 'Anexo IV-A', markdown: expect.stringMatching(/Inserção\.$/) },
+    ],
+  });
+});
+
 it('stops additional live Senado calls after a timeout while keeping cache and LexML results', async () => {
   const good = `${api}LEI/13709/2018.json`;
   const bad = `${api}LEI/101/2018.json`;
@@ -343,6 +426,279 @@ it('resolves ADCT names by live ID without a completed index', async () => {
   expect(results.map(({ norm }) => norm?.id)).toEqual(['604119', '604119', '604119']);
   expect(results[2]?.provision).toBe('Art. 10');
   expect(fetchMock.mock.calls.map(([url]) => url.href)).toEqual([`${api}604119.json`]);
+});
+
+it('keeps exact nicknames with terminal punctuation or year wording', async () => {
+  await seed([
+    { ...lgpd, id: '412461', nicknames: ['Água para todos.'] },
+    { ...lgpd, id: '41800889', nicknames: ['Convenção TIR de 1975'] },
+    { ...lgpd, id: '593598', nicknames: ['Pacote de abril.'] },
+    { ...lgpd, id: '593595', nicknames: ['Pacote de abril.'] },
+  ]);
+  const { results } = await lookup([
+    'Água para todos.',
+    'Convenção TIR de 1975',
+    'Pacote de abril.',
+  ]);
+  expect(results.map((r) => r.norm?.id ?? r.status)).toEqual(['412461', '41800889', 'ambiguous']);
+});
+
+it('distinguishes terminal indexed abbreviations from Roman components', async () => {
+  await seed(
+    [
+      { ...lgpd, id: '549954', date_signed: '1990-09-11', nicknames: ['CDC'] },
+      { ...lgpd, id: '523094', date_signed: '1967-02-28', nicknames: ['CM'] },
+      { ...lgpd, id: '526578', date_signed: '1940-01-29', nicknames: ['CM'] },
+      { ...lgpd, id: '548261', date_signed: '1976-12-07', nicknames: ['CVM'] },
+      { ...lgpd, id: '385502', date_signed: '1991-02-14', nicknames: ['Lei Antitruste (III)'] },
+      { ...lgpd, id: '529744', date_signed: '1942-09-04', nicknames: ['LICC'] },
+      lgpd,
+    ],
+    1940,
+    2018,
+  );
+  const { results } = await lookup(
+    ['CDC', 'CM', 'CVM', 'III', 'LICC', 'CM/1967', 'CM de 1940'].map(
+      (name) => `Art. 7º, I, ${name}`,
+    ),
+  );
+  expect(results.map((r) => r.norm?.id ?? r.status)).toEqual([
+    '549954',
+    'ambiguous',
+    '548261',
+    '385502',
+    '529744',
+    '523094',
+    '526578',
+  ]);
+  expect(results.every((r) => r.provision === 'Art. 7º, I')).toBe(true);
+  const roman = await lookup([
+    'Art. 5º, III',
+    'Art. 5º, § 1º, iii.',
+    'Art. 5º, III, LGPD',
+    'Art. 5º, III da LGPD',
+    'Art. 5º, III/1991',
+    '“Art. 5º, III.”,',
+    "'Art. 3º, § 2º, III'",
+  ]);
+  expect(roman.results.map((r) => r.norm?.id ?? r.status)).toEqual([
+    'not_found',
+    'not_found',
+    '27457334',
+    '27457334',
+    '385502',
+    'not_found',
+    'not_found',
+  ]);
+  expect(roman.results.slice(2, 4).map((r) => r.provision)).toEqual([
+    'Art. 5º, III',
+    'Art. 5º, III',
+  ]);
+  expect((await lookup(['Art. 7º, CM de 1940'])).results[0]).toMatchObject({
+    norm: { id: '526578' },
+    provision: 'Art. 7º',
+  });
+  expect((await lookup(['LGPD, Art. 7º, CM'])).results[0]).toMatchObject({
+    norm: { id: '27457334' },
+    provision: 'Art. 7º, CM',
+  });
+});
+
+it('keeps a nickname’s own terminal period inside pasted punctuation', async () => {
+  await seed([
+    { ...lgpd, id: '412461', nicknames: ['Água para todos.'] },
+    { ...lgpd, id: '548280', nicknames: ['Lei das Sociedades Anônimas'] },
+  ]);
+  const { results } = await lookup(['Água para todos.,', 'Lei das S.A.;', 'Lei das S.A.']);
+  expect(results.map((r) => r.norm?.id)).toEqual(['412461', '548280', '548280']);
+});
+
+it('prefers current aliases but confirms historical names in the requested year', async () => {
+  const education = 'Lei de Diretrizes e Bases da Educação Nacional';
+  await seed(
+    [
+      { ...lgpd, id: '551270', date_signed: '1996-12-20', nicknames: ['Lei Darcy Ribeiro'] },
+      { ...lgpd, id: '547565', date_signed: '1971-08-11', nicknames: [education, 'LDB'] },
+      { ...lgpd, id: '545856', date_signed: '1961-12-20', nicknames: [education] },
+      { ...lgpd, id: '551380', date_signed: '1997-09-30', nicknames: ['Lei Geral das Eleições'] },
+      { ...lgpd, id: '572085', date_signed: '2006-05-10', nicknames: ['Lei das Eleições'] },
+      { ...lgpd, id: '552282', date_signed: '2002-01-10', nicknames: ['Código Civil'] },
+    ],
+    1961,
+    2006,
+  );
+  const { results } = await lookup([
+    'LDB, art. 24',
+    'LDB/1971',
+    'LDB/1996',
+    education,
+    `${education}/1961`,
+    'Lei das Eleições',
+    'Lei das Eleições/2006',
+    'LDB de 1962',
+    'Código Civil de 2002',
+  ]);
+  expect(results.map((r) => r.norm?.id ?? r.reason)).toEqual([
+    '551270',
+    '547565',
+    '551270',
+    '551270',
+    '545856',
+    '551380',
+    '572085',
+    'not_found',
+    '552282',
+  ]);
+  expect(results[0]).toMatchObject({ provision: 'Art. 24', source: 'index' });
+  const { resolve } = await import('@/domain/citations/resolve.js');
+  network({
+    [`${api}547565.json`]: () =>
+      detail('547565', { ...identity, apelido: 'LDB', dataassinatura: '11/08/1971' }),
+  });
+  expect(await resolve('LDB/1971', signal)).toMatchObject({
+    found: true,
+    record: { id: '547565' },
+  });
+});
+
+it('reports the missing historical index after a live alias year miss', async () => {
+  network({
+    [`${api}551270.json`]: () => detail('551270', { ...identity, dataassinatura: '20/12/1996' }),
+    [`${api}549086.json`]: () => detail('549086', { ...identity, dataassinatura: '11/07/1984' }),
+  });
+  const { results } = await lookup(['LDB/1971', 'LDB/1996', 'LEP/1983', 'LEP de 1984']);
+  expect(results).toMatchObject([
+    { status: 'unavailable', reason: 'index_unavailable' },
+    { status: 'found', norm: { id: '551270' } },
+    { status: 'unavailable', reason: 'index_unavailable' },
+    { status: 'found', norm: { id: '549086' } },
+  ]);
+  await mirrorModule.mirror.close();
+  await seed(
+    [{ ...lgpd, id: '549086', date_signed: '1984-07-11', nicknames: ['Lei de Execução Penal'] }],
+    1983,
+    1984,
+  );
+  expect((await lookup(['LEP/1983', 'LEP de 1984'])).results).toMatchObject([
+    { status: 'not_found', reason: 'not_found' },
+    { status: 'found', source: 'index', norm: { id: '549086' } },
+  ]);
+});
+
+it('normalizes pasted citations and keeps dates precise', async () => {
+  await seed(
+    [
+      lgpd,
+      { ...lgpd, id: '33382036', number: '14133', date_signed: '2021-04-01' },
+      { ...lgpd, id: '527942', type: 'DEL', number: '2848', date_signed: '1940-12-07' },
+      { ...lgpd, id: '403333', type: 'DEC', number: '4074', date_signed: '2002-01-04' },
+    ],
+    1940,
+    2021,
+  );
+  const { results } = await lookup([
+    'LEI Nº 13.709, DE 14 DE AGOSTO DE 2018.',
+    'Lei 13.709/2018,',
+    '“Lei 13.709/2018”;',
+    'Lei nº 13.709, de 14.8.2018',
+    'Lei 13.709, de 14-08-2018',
+    'L. 13.709/2018',
+    'Lei 14.133, de 1º.4.2021',
+    'Lei 14.133, de 1º/4/2021',
+    'Dec.-lei 2.848/40',
+    'Decreto‑Lei 2.848/1940',
+    'Decreto–Lei 2.848/1940',
+    'Dec. 4.074/2002',
+    'Lei 13.709, de 31.2.2018',
+    'Lei 13.709, de 14º/8/2018',
+    'Lei 13.709, de 14.8-2018',
+    '“LGPD”',
+    'LGPD.',
+  ]);
+  expect(results.map((r) => r.norm?.id ?? r.reason)).toEqual([
+    ...Array(6).fill('27457334'),
+    '33382036',
+    '33382036',
+    '527942',
+    '527942',
+    '527942',
+    '403333',
+    'invalid_date',
+    'invalid_date',
+    'invalid_date',
+    '27457334',
+    '27457334',
+  ]);
+});
+
+it('distinguishes ranges and lists from a single provision', async () => {
+  await seed([lgpd]);
+  const { results } = await lookup([
+    'Lei 13.709/2018, art. 7º e art. 8º',
+    'LGPD, art. 7º, I e II',
+    'art. 7º e 8º da LGPD',
+    'Lei 13.709/2018, art. 7º, §§ 3º e 4º',
+    'art. 55-A a 55-M da LGPD',
+    'art. 7º, I da LGPD',
+  ]);
+  expect(results.slice(0, 5).map((r) => r.reason)).toEqual(
+    Array(5).fill('unsupported_multiple_provisions'),
+  );
+  expect(results[5]).toMatchObject({ status: 'found', provision: 'Art. 7º, I' });
+});
+
+it('resolves leading address chains and keeps ambiguous nicknames', async () => {
+  await seed(
+    [
+      lgpd,
+      { ...lgpd, id: '579494', date_signed: '1988-10-05', nicknames: [] },
+      { ...lgpd, id: '527942', number: '2848', type: 'DEL', nicknames: ['CP'] },
+      { ...lgpd, id: '552282', number: '10406', nicknames: ['CC'] },
+      { ...lgpd, id: '573283', number: '3071', nicknames: ['CC'] },
+    ],
+    1988,
+    2018,
+  );
+  const { results } = await lookup([
+    'art. 5º, LXXIX, CF/88',
+    'art. 7º, I, LGPD',
+    'Lei 13.709/2018 - art. 7º',
+    'inciso LXXIX do art. 5º da CF',
+    '§ 2º do art. 121 do Código Penal',
+    'parágrafo único do art. 147-B do CP',
+    'caput do art. 55-A da LGPD',
+    'alínea “b” do inciso II do art. 4º da LGPD',
+    'art. 5º, X, alínea "a", da CF',
+    'art. 5º, inc. X, da CF',
+    'art. 5º CF',
+    'art. 5º LGPD',
+    'art. 5º, CC',
+    'LGPD, art. 5º, CC',
+    'parágrafo único da LGPD',
+    'art. 5º Lei 13.709/2018',
+    'art. 5º, CP',
+    'art. 5º CP',
+  ]);
+  expect(results.map((r) => [r.norm?.id ?? r.status, r.provision])).toEqual([
+    ['579494', 'Art. 5º, LXXIX'],
+    ['27457334', 'Art. 7º, I'],
+    ['27457334', 'Art. 7º'],
+    ['579494', 'Art. 5º, LXXIX'],
+    ['527942', 'Art. 121, § 2º'],
+    ['527942', 'Art. 147-B, Parágrafo único'],
+    ['27457334', 'Art. 55-A, caput'],
+    ['27457334', 'Art. 4º, II, alínea b'],
+    ['579494', 'Art. 5º, X, alínea a'],
+    ['579494', 'Art. 5º, X'],
+    ['579494', 'Art. 5º'],
+    ['27457334', 'Art. 5º'],
+    ['ambiguous', 'Art. 5º'],
+    ['27457334', 'Art. 5º, CC'],
+    ['not_found', undefined],
+    ['27457334', 'Art. 5º'],
+    ['527942', 'Art. 5º'],
+    ['not_found', undefined],
+  ]);
 });
 
 it('resolves constitutional aliases, standalone ADCT and year-qualified code nicknames', async () => {

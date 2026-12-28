@@ -4,24 +4,34 @@ import { createHash } from 'node:crypto';
 import { invalidParams, McpError } from '@cyanheads/mcp-ts-core/errors';
 import { z } from 'zod';
 import {
-  changesAfter,
+  measureOutcome,
   normRevocation,
-  provisionRelation,
   provisionScope,
   revokingAct,
 } from '../../domain/changes/change-graph.js';
 import {
+  componentValue,
   formatProvision,
   type ProvisionAddress,
   parseProvision,
 } from '../../domain/citations/provision.js';
 import { publication } from '../senado/senado-service.js';
 import type { NormRecord, Publication } from '../senado/types.js';
+import { datedEvidence, type SelectionEvidence } from './dated-evidence.js';
+import { type DatedSelection, datedText } from './dated-text.js';
 import { type ParsedText, parseSenadoText, type TextBlock } from './parse-text.js';
 import { readPlanalto } from './planalto.js';
 
 export const textRequestSchema = z
   .object({
+    as_of: z
+      .preprocess(
+        (value) => (typeof value === 'string' ? value.trim() || undefined : value),
+        z.iso.date().optional(),
+      )
+      .describe(
+        'Recorded Portuguese wording on YYYY-MM-DD from Normas.leg.br, from signature through today in Brasília. Requires articles or a provision in norm. Omit version, publication_id, sections and include_superseded. Does not establish legal effect.',
+      ),
     version: z
       .enum(['consolidated', 'as_published'])
       .optional()
@@ -49,10 +59,22 @@ export const textRequestSchema = z
       .describe(
         'Section IDs from the outline for the same source version. Omit when selecting provisions.',
       ),
+    acts_limit: z
+      .int()
+      .positive()
+      .optional()
+      .describe('Later acts per page, newest first. Defaults to 25, capped at 200.'),
+    acts_offset: z
+      .int()
+      .nonnegative()
+      .optional()
+      .describe('Zero-based offset in acts_after_source. Use next_offset for the next page.'),
     include_superseded: z
       .boolean()
       .optional()
-      .describe('Show struck Planalto text as historical markup. Defaults to false.'),
+      .describe(
+        'Prefer Planalto for consolidated Portuguese reads and show struck wording where printed. Exact publication IDs, translations and original editions keep their source. Defaults to false.',
+      ),
   })
   .refine(
     (input) => !(input.version && input.publication_id),
@@ -65,15 +87,17 @@ export const textRequestSchema = z
 
 type TextRequest = z.infer<typeof textRequestSchema>;
 type Language = NonNullable<TextRequest['language']>;
-type Version = NonNullable<TextRequest['version']> | 'publication';
+type Version = NonNullable<TextRequest['version']> | 'publication' | 'as_of';
 const sourceKinds = {
   ATMVA: 'senado_compilation',
   ATMVACD: 'camara_compilation',
   ATMVATRA: 'translation',
   PUB: 'as_published',
 } as const;
-type Source = (typeof sourceKinds)[keyof typeof sourceKinds] | 'planalto' | 'publication';
-type DateBasis = 'official_publication' | 'senado_publication_record' | 'planalto_last_modified';
+type Source =
+  (typeof sourceKinds)[keyof typeof sourceKinds] | 'planalto' | 'publication' | 'normas_leg';
+type DateBasis =
+  'official_publication' | 'senado_publication_record' | 'planalto_last_modified' | 'as_of';
 
 interface TextSource {
   observed_at: string;
@@ -94,7 +118,14 @@ type Alternative = Pick<
   language: Language;
 };
 type Selection =
+  | DatedSelection
   | ({ input: string; status: 'found'; markdown: string; address?: string } & SelectionEvidence)
+  | ({
+      input: string;
+      status: 'found';
+      address: string;
+      separate_texts: { section_id: string; heading: string; markdown: string }[];
+    } & SelectionEvidence)
   | { input: string; status: 'found'; same_as_selection: number }
   | ({
       input: string;
@@ -106,22 +137,6 @@ type Selection =
     } & SelectionEvidence)
   | ({ input: string; status: 'not_found'; reason: string; markdown?: string } & SelectionEvidence)
   | { input: string; status: 'ambiguous'; candidates: string[] };
-
-interface DatedAct {
-  date: string;
-  id: string;
-  name: string;
-}
-
-interface LaterChange extends DatedAct {
-  action: string;
-  address: string;
-  scope?: 'enclosing';
-}
-
-interface SelectionEvidence {
-  later_changes?: LaterChange[];
-}
 
 interface Section {
   articles?: { first: string; last: string };
@@ -135,13 +150,12 @@ type Base = {
   requested_language: Language;
   /** Norm-level evidence, independent of the edition served. */
   norm_revocation?: NonNullable<ReturnType<typeof normRevocation>>;
+  measure_outcome?: NonNullable<ReturnType<typeof measureOutcome>>;
   notices: string[];
 };
 type Served = Base &
   Omit<TextSource, 'parsed'> & {
-    acts_after_source:
-      | { status: 'known'; acts: ReturnType<typeof datedChanges>['acts'] }
-      | { status: 'unknown'; reason: string };
+    acts_after_source: ReturnType<ReturnType<typeof datedEvidence>['page']>;
   };
 export type TextResult =
   | (Base & { kind: 'unavailable'; reason: string; alternatives: Alternative[] })
@@ -155,6 +169,17 @@ const publicationOrder = new Intl.Collator('en', { numeric: true });
 
 function languageOf(entry: Publication): Language {
   return entry.language ?? 'pt';
+}
+
+function alternatives(record: NormRecord): Alternative[] {
+  return record.publications.map((row) => ({
+    publication_id: row.publication_id,
+    kind: row.kind,
+    language: languageOf(row),
+    has_text: row.has_text,
+    ...(row.official_url && { official_url: row.official_url }),
+    ...(row.html_url && { html_url: row.html_url }),
+  }));
 }
 
 function sourceOf(kind: string): Source {
@@ -229,6 +254,15 @@ async function fromPublication(
   };
 }
 
+function publicationOrderFor(base: Base, superseded = false) {
+  if (base.requested_version === 'as_published')
+    return base.requested_language === 'pt' ? ['PUB'] : [];
+  if (base.requested_language !== 'pt') return ['ATMVATRA'];
+  return superseded
+    ? ['planalto', 'ATMVA', 'ATMVACD', 'PUB']
+    : ['ATMVA', 'ATMVACD', 'planalto', 'PUB'];
+}
+
 async function findText(
   record: NormRecord,
   input: TextRequest,
@@ -238,15 +272,7 @@ async function findText(
 ): Promise<TextSource | undefined> {
   if (entry) return fromPublication(record, entry, base.notices, signal);
   if (input.publication_id) return undefined;
-  const stages =
-    base.requested_language !== 'pt'
-      ? base.requested_version === 'as_published'
-        ? []
-        : ['ATMVATRA']
-      : base.requested_version === 'as_published'
-        ? ['PUB']
-        : ['ATMVA', 'ATMVACD', 'planalto', 'PUB'];
-  for (const stage of stages) {
+  for (const stage of publicationOrderFor(base, input.include_superseded)) {
     if (stage === 'planalto') {
       const page = await readPlanalto(
         record,
@@ -354,12 +380,25 @@ function containsArticle(block: TextBlock, value: string) {
   return number > Number(start.value) && number <= Number(block.rangeEnd.components[0]?.value);
 }
 
+/** The latest heading at a visible block owns it. Hidden strike-only blocks have no outline offset. */
+function sectionOwners(source: TextSource) {
+  const visible = source.parsed.blocks.filter((block) => block.markdown);
+  const owners = new Map<TextBlock, Section>();
+  const sections = outline(source, visible);
+  for (const [i, range] of sections.entries()) {
+    const end = sections[i + 1]?.start ?? visible.length;
+    for (const block of visible.slice(range.start, end)) owners.set(block, range.section);
+  }
+  return owners;
+}
+
 function selectArticle(
   record: NormRecord,
   input: string,
   source: TextSource,
   historical: boolean,
-  placed: ReturnType<typeof datedChanges>['placed'] | undefined,
+  changes: ReturnType<typeof datedEvidence>,
+  sectionFor: (block: TextBlock) => Section,
 ): Selection {
   const wanted = parseProvision(input);
   if (!wanted)
@@ -376,13 +415,16 @@ function selectArticle(
       return false;
     return (
       components.length === actual.components.length &&
-      components.every(
-        (part, i) =>
-          part.kind === actual.components[i]?.kind &&
+      components.every((part, i) => {
+        const printed = actual.components[i];
+        return (
+          printed &&
+          part.kind === printed.kind &&
           (part.kind === 'article'
             ? containsArticle(block, part.value)
-            : part.value === actual.components[i]?.value),
-      )
+            : componentValue(part) === componentValue(printed))
+        );
+      })
     );
   };
   const blocks = source.parsed.blocks;
@@ -391,6 +433,7 @@ function selectArticle(
       ? [
           {
             index,
+            block,
             address: block.rangeEnd
               ? formatProvision(components, block.provision.scope)
               : block.provision,
@@ -433,29 +476,7 @@ function selectArticle(
   const history = printed.filter((block) =>
     scoped ? scopeOf(block.address) === scopeOf(scoped) : printedScopes.size === 1,
   );
-  const laterChanges: SelectionEvidence =
-    placed && scoped && scoped.components[0]?.kind === 'article'
-      ? {
-          later_changes: placed.flatMap((row) => {
-            const relation = provisionRelation(
-              scoped,
-              row.provision,
-              row.dispositivo,
-              standaloneAdct,
-            );
-            return relation
-              ? [
-                  {
-                    ...row.act,
-                    address: row.provision.address,
-                    action: row.action,
-                    ...(relation === 'enclosing' && { scope: relation }),
-                  },
-                ]
-              : [];
-          }),
-        }
-      : {};
+  const laterChanges = changes.forProvision(scoped);
   const annex = wanted.components[0]?.kind === 'annex';
   /**
    * Render each anchor with its adjacent struck predecessors (historical mode) and the provisions
@@ -480,11 +501,7 @@ function selectArticle(
         if (!next) continue;
         if (!annex && !next.provision && blocks[end - 1]?.groupedNote) break;
         if (next.superseded && next.provision?.key === address.key) continue;
-        if (
-          annex
-            ? next.heading && next.heading.level <= annexLevel
-            : next.signOff || (next.heading && next.heading.level < 6)
-        )
+        if (annex ? next.heading && next.heading.level <= annexLevel : next.signOff || next.heading)
           break;
         if (!annex && next.provision && (caput || next.provision.components.length <= level)) break;
       }
@@ -553,14 +570,45 @@ function selectArticle(
         ...laterChanges,
       };
   }
-  return {
+  const found = {
     input,
-    status: 'found',
-    // A note-only provision shows all of its struck history, as it would if Senado revoked it.
-    markdown: historical && match.noteOnly ? text(history) : text(matches),
+    status: 'found' as const,
     address: selectedAddress(wanted, match.address),
     ...laterChanges,
   };
+  // A decree and an attached code can restart numbering without an annex heading.
+  const article = components[0];
+  if (article?.kind === 'article' && matches.length > 1) {
+    type Anchor = (typeof matches)[number];
+    const runs: [Anchor, ...Anchor[]][] = [];
+    let previous: number | undefined;
+    for (const anchor of matches) {
+      const run = runs.at(-1);
+      const restarted =
+        previous !== undefined &&
+        blocks
+          .slice(previous + 1, anchor.index)
+          .some(
+            (block) =>
+              !block.superseded &&
+              block.provision?.components.length === 1 &&
+              block.provision.components[0]?.kind === 'article' &&
+              !containsArticle(block, article.value),
+          );
+      if (!run || restarted) runs.push([anchor]);
+      else run.push(anchor);
+      previous = anchor.index;
+    }
+    if (runs.length > 1)
+      return {
+        ...found,
+        separate_texts: runs.map((run) => {
+          const { id, heading } = sectionFor(run[0].block);
+          return { section_id: id, heading, markdown: text(run) };
+        }),
+      };
+  }
+  return { ...found, markdown: historical && match.noteOnly ? text(history) : text(matches) };
 }
 
 function hasActiveDescendant(blocks: TextBlock[], index: number, depth: number): boolean {
@@ -575,32 +623,8 @@ function hasActiveDescendant(blocks: TextBlock[], index: number, depth: number):
 
 function selectedAddress(wanted: ProvisionAddress, printed: ProvisionAddress): string {
   return wanted.components.at(-1)?.kind === 'caput'
-    ? formatProvision(wanted.components, wanted.scope ?? printed.scope).address
+    ? formatProvision(wanted.components, printed.scope ?? wanted.scope).address
     : printed.address;
-}
-
-function datedChanges(record: NormRecord, date: string) {
-  const placed: {
-    act: DatedAct;
-    provision: ProvisionAddress;
-    dispositivo: string;
-    action: string;
-  }[] = [];
-  const acts = changesAfter(record, date).map(({ provisions, date_basis, ...act }) => ({
-    ...act,
-    date_basis,
-    provisions: provisions.map(({ dispositivo, source_address, action, note }) => {
-      const provision = parseProvision(dispositivo);
-      if (provision) placed.push({ act, provision, dispositivo, action });
-      return {
-        dispositivo: source_address ?? dispositivo,
-        action,
-        ...(note !== undefined && { note }),
-        ...(provision && { address: provision.address }),
-      };
-    }),
-  }));
-  return { acts, placed };
 }
 
 function selectionScope(
@@ -643,6 +667,22 @@ export async function readText(
   input: TextRequest,
   signal: AbortSignal,
 ): Promise<TextResult> {
+  if (
+    input.as_of &&
+    (input.version ||
+      input.publication_id ||
+      input.sections ||
+      input.include_superseded !== undefined ||
+      (input.language && input.language !== 'pt') ||
+      !input.articles?.length ||
+      input.as_of < record.date_signed ||
+      input.as_of > new Date().toLocaleDateString('sv-SE', { timeZone: 'America/Sao_Paulo' }))
+  ) {
+    throw invalidParams(
+      `Use as_of from ${record.date_signed} through today with Portuguese provisions and no other edition options.`,
+      { reason: 'invalid_as_of' },
+    );
+  }
   const entry = input.publication_id
     ? record.publications.find((row) => row.publication_id === input.publication_id)
     : undefined;
@@ -652,12 +692,69 @@ export async function readText(
     });
   }
   const revocation = normRevocation(record);
+  const outcome = measureOutcome(record);
   const base: Base = {
-    requested_version: input.publication_id ? 'publication' : (input.version ?? 'consolidated'),
+    requested_version: input.as_of
+      ? 'as_of'
+      : input.publication_id
+        ? 'publication'
+        : (input.version ?? 'consolidated'),
     requested_language: input.language ?? (entry ? languageOf(entry) : 'pt'),
     ...(revocation && { norm_revocation: revocation }),
+    ...(outcome && { measure_outcome: outcome }),
     notices: revocation ? [revocationNotice(revocation)] : [],
   };
+  if (outcome)
+    base.notices.push(
+      outcome.outcome === 'converted'
+        ? `Senado records conversion of this provisional measure into ${outcome.name}. Read that law for current wording.`
+        : `Senado records this provisional measure as ${outcome.outcome} under ${outcome.name}.`,
+    );
+  if (input.as_of && input.articles) {
+    const date = input.as_of;
+    const changes = datedEvidence(record, date, 'signature');
+    const result = await datedText(
+      record,
+      date,
+      input.articles.slice(0, articleCount),
+      changes,
+      signal,
+    );
+    if (!result) {
+      const reason = record.urn
+        ? 'No versioned provisions could be retrieved from Normas.leg.br for this URN.'
+        : 'Senado did not supply a URN for a Normas.leg.br lookup.';
+      base.notices.push(
+        `${reason} Omit as_of and try include_superseded for historical Planalto markup.`,
+      );
+      return {
+        ...base,
+        kind: 'unavailable',
+        reason: 'version_history_unavailable',
+        alternatives: alternatives(record),
+      };
+    }
+    const { selections, license, url, observed_at } = result;
+    base.notices.push(
+      `Recorded wording from Congresso Nacional, Normas.leg.br, CC BY 4.0 (${license}), reformatted as Markdown.`,
+      'Version intervals do not establish legal effectiveness. Later acts are compared by signature date, or publication date when no signature is recorded.',
+    );
+    const remaining = input.articles.slice(articleCount);
+    return {
+      ...base,
+      kind: 'selected',
+      source: 'normas_leg',
+      served_version: 'as_of',
+      served_language: 'pt',
+      source_date: date,
+      source_date_basis: 'as_of',
+      url,
+      observed_at,
+      selections,
+      acts_after_source: changes.page(input, base.notices, selections),
+      ...(remaining.length && { remaining_articles: remaining }),
+    };
+  }
   const found = await findText(record, input, entry, base, signal);
   if (!found)
     return {
@@ -665,14 +762,7 @@ export async function readText(
       kind: 'unavailable',
       reason:
         input.publication_id && !entry ? 'publication_not_in_norm' : 'requested_text_unavailable',
-      alternatives: record.publications.map((row) => ({
-        publication_id: row.publication_id,
-        kind: row.kind,
-        language: languageOf(row),
-        has_text: row.has_text,
-        ...(row.official_url && { official_url: row.official_url }),
-        ...(row.html_url && { html_url: row.html_url }),
-      })),
+      alternatives: alternatives(record),
     };
   const { parsed, ...source } = found;
   base.notices.push(...parsed.notices);
@@ -681,28 +771,38 @@ export async function readText(
   if (input.include_superseded && source.source !== 'planalto')
     base.notices.push('Superseded markup is supported for Planalto pages.');
   base.notices.push('Recorded acts after the source date do not establish legal effectiveness.');
-  const changes = source.source_date && datedChanges(record, source.source_date);
-  const served: Served = {
-    ...base,
-    ...source,
-    acts_after_source: changes
-      ? { status: 'known', acts: changes.acts }
-      : { status: 'unknown', reason: 'The served source does not report a comparable date.' },
-  };
+  const changes = datedEvidence(record, source.source_date);
   if (input.articles) {
     const remaining = input.articles.slice(articleCount);
     const historical = source.source === 'planalto' && input.include_superseded === true;
+    let owners: ReturnType<typeof sectionOwners> | undefined;
+    const sectionFor = (block: TextBlock) => {
+      owners ??= sectionOwners(found);
+      const section = owners.get(block);
+      if (!section) throw new Error('The selected text has no containing outline section.');
+      return section;
+    };
+    const selections = input.articles
+      .slice(0, articleCount)
+      .map((value) => selectArticle(record, value, found, historical, changes, sectionFor));
+    if (selections.some((selection) => 'separate_texts' in selection))
+      base.notices.push(
+        'The publication prints the same address in separately numbered texts. Check separate_texts in page order. Senado may record later changes without identifying which text they affect.',
+      );
     return {
-      ...served,
+      ...base,
+      ...source,
       kind: 'selected',
-      selections: input.articles
-        .slice(0, articleCount)
-        .map((value) =>
-          selectArticle(record, value, found, historical, changes ? changes.placed : undefined),
-        ),
+      selections,
+      acts_after_source: changes.page(input, base.notices, selections),
       ...(remaining.length && { remaining_articles: remaining }),
     };
   }
+  const served: Served = {
+    ...base,
+    ...source,
+    acts_after_source: changes.page(input, base.notices),
+  };
   const visible = parsed.blocks.filter((block) => block.markdown);
   const characters = visible.reduce((sum, block) => sum + block.markdown.length + 2, -2);
   if (!input.sections && characters <= wholeCharacters)

@@ -289,6 +289,49 @@ it('keeps the struck label of a split number before its surviving note', () => {
 });
 
 /** Planalto anchors an article without the hyphen of its suffix (`art55a`, `art611a`). */
+it('keeps quoted amendments, ordinary lists and uncentered letterspaced prose opaque', () => {
+  const html =
+    '<p>Art. 1º Original.</p><blockquote><p>“ANEXO I</p><blockquote><p align="center">ANEXO II</p><p>Art. 2º Alteração.”</p></blockquote></blockquote><p>A N E X O I</p><ul><li><p>Uma referência</p><p>Art. 9º Citado.</p></li></ul>';
+  expect(keys(html)).toEqual(['/article:1']);
+});
+
+it('preserves the publisher label model before deeply nested Planalto annexes', async () => {
+  const html = `${lgpdEpigraph}<p>Art. 1º Texto.</p>
+    <p align="CENTER"><font><strong>A N E X O I</strong></font></p><p>Primeiro.</p>
+    <p align="center">ANEXO VIII</p>
+    <blockquote><blockquote><blockquote>
+    <p>Modelo do rótulo:</p><p>1.1 O rótulo</p>
+    <p align="center"><font><a name="anexo9"></a>ANEXO IX</font></p><p>Nono.</p>
+    <p style="text-align: center"><b><a name="anexo10"></a></b>&nbsp;ANEXO X<br>(Incluído)</p>
+    <p>Décimo.</p></blockquote></blockquote></blockquote>`;
+  servePlanalto(planalto.lgpd, html, senadoDetail.lgpd);
+  const articles = ['Anexo 1', 'Anexo VIII', 'Anexo IX', 'Anexo X'];
+  expect(await getText({ norm: '27457334', articles })).toMatchObject({
+    selections: [
+      { status: 'found', markdown: expect.stringMatching(/A N E X O I[\s\S]*Primeiro/u) },
+      { status: 'found', markdown: expect.stringContaining('Modelo do rótulo') },
+      { status: 'found', markdown: expect.stringContaining('Nono.') },
+      { status: 'found', markdown: expect.stringContaining('Décimo.') },
+    ],
+  });
+  const read = await readText(lgpd, { articles }, signal);
+  expect(markdowns(read)[1]).not.toContain('Nono.');
+  expect(markdowns(read)[2]).not.toContain('Décimo.');
+});
+
+it('reads anchored articles inside the Penal Code list wrapper in publication order', () => {
+  const html =
+    '<ul><li><p><strike>Art. 122 - Induzir.</strike></p><div><p class="Artigo"><a name="art147b"></a>Art. 147-B. Causar dano emocional.</p><p><a name="art147bp"></a>Parágrafo único. A pena.</p><p><a name="art147c"></a>Art. 147-C. Ameaçar.</p></div></li></ul>';
+  const parsed = parseText(load(html), portal, true);
+  expect(parsed.blocks.map((b) => b.provision?.address)).toEqual([
+    'Art. 122',
+    'Art. 147-B',
+    'Art. 147-B, Parágrafo único',
+    'Art. 147-C',
+  ]);
+  expect(parsed.blocks[0]?.markdown).toContain('<del>');
+});
+
 it('recognizes suffixed and split document articles inside Planalto indentation', () => {
   const html = `<p>Art. 2º Altera a ementa.</p>
   <blockquote>

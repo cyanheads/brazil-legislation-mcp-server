@@ -3,23 +3,75 @@ import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { resolve } from '../../../domain/citations/resolve.js';
 import { readText, textRequestSchema } from '../../../services/text/text-service.js';
-import { annotations, jsonContent, missFields, normInput } from '../contracts.js';
+import { annotations, jsonContent, missFields, normInput, selectorMiss } from '../contracts.js';
 
 const language = z.enum(['pt', 'en', 'fr']);
-const edition = z.enum(['consolidated', 'as_published', 'publication']);
+const edition = z.enum(['consolidated', 'as_published', 'publication', 'as_of']);
+const versionFields = {
+  valid_from: z.iso
+    .date()
+    .optional()
+    .describe('Inclusive start of the recorded wording interval, independent of legal effect.'),
+  valid_to: z.iso
+    .date()
+    .optional()
+    .describe('Inclusive end of this recorded interval when bounded.'),
+  amended_by: z
+    .object({
+      name: z.string().optional().describe('Act or decision as identified by Normas.leg.br.'),
+      url: z.string().optional().describe('Normas.leg.br reference for this amendment.'),
+    })
+    .optional()
+    .describe('Source of this version when identified by Congresso Nacional.'),
+  note: z
+    .string()
+    .optional()
+    .describe('Publisher notes on the recorded wording, article before caput when both differ.'),
+  relation_notes: z
+    .array(z.string())
+    .optional()
+    .describe('Senado notes on this amendment, including any commencement exceptions.'),
+};
 const datedAct = z.object({
   id: z.string().describe('Senado norm ID of the related act.'),
   name: z.string().describe('Portuguese title of the related act.'),
-  date: z
-    .string()
-    .describe('Recorded publication date, or signature date when publication date is absent.'),
+  date: z.string().describe('Recorded date used to compare this act with the edition.'),
 });
-
+const laterAct = datedAct.extend({
+  date_basis: z
+    .enum(['publication', 'signature'])
+    .describe('Recorded date used for this comparison.'),
+  relation_note: z.string().optional().describe('Senado note on the act’s relation to this norm.'),
+});
+const wholeNormAct = datedAct.extend({
+  date: z.string().optional().describe('Publication date, otherwise signature date, if recorded.'),
+  date_basis: z
+    .enum(['publication', 'signature', 'unknown'])
+    .describe('Which recorded date supports date, or unknown when the act is undated.'),
+  kind: z.string().describe('Exact Portuguese relation kind recorded by Senado.'),
+  note: z
+    .string()
+    .optional()
+    .describe('Senado note on this relation, such as a later effective date.'),
+});
+const itemFields = {
+  dispositivo: z.string().describe('Original Portuguese provision address as recorded by Senado.'),
+  action: z.string().describe('Exact Portuguese action label.'),
+  note: z.string().optional().describe('Portuguese note on the action when recorded.'),
+};
 export const getText = tool('brlaw_get_text', {
   description:
-    'Read consolidated or as-published federal legislation, including available translations. Select an exact publication ID from brlaw_get_norm. Text over 24,000 characters returns an outline: pass its section IDs back with the same edition, or select provisions by address. Inspect the served publication and dated amendment evidence.',
+    'Read consolidated or as-published federal legislation, including available translations. Use as_of with provisions for dated wording where Normas.leg.br has version history. Select an exact publication ID from brlaw_get_norm. For whole-document reads, text over 24,000 characters returns an outline. Pass its section IDs back with the same edition, or select provisions by address. Verify the served edition and source date. Check measure_outcome for provisional measures and later_changes on each article. Page acts_after_source with acts_offset.',
   annotations,
   errors: [
+    {
+      reason: 'invalid_as_of',
+      code: JsonRpcErrorCode.InvalidParams,
+      thrownBy: 'service',
+      when: 'The requested date falls outside the signature-to-today range or the request lacks a provision or combines incompatible editions.',
+      recovery:
+        'Supply articles or a provision in norm, use a date from signature through today, and omit version, publication_id, sections, include_superseded and translations.',
+    },
     {
       reason: 'invalid_selector',
       code: JsonRpcErrorCode.InvalidParams,
@@ -39,7 +91,7 @@ export const getText = tool('brlaw_get_text', {
       reason: 'upstream_rate_limited',
       code: JsonRpcErrorCode.RateLimited,
       thrownBy: 'service',
-      when: 'Senado limits requests during norm resolution.',
+      when: 'Senado or Normas.leg.br limits requests during resolution or retrieval.',
       recovery: 'Wait for the source rate limit to clear, then retry the text request.',
       retryable: true,
     },
@@ -65,6 +117,7 @@ export const getText = tool('brlaw_get_text', {
         'translation',
         'as_published',
         'planalto',
+        'normas_leg',
         'publication',
       ])
       .optional()
@@ -73,41 +126,57 @@ export const getText = tool('brlaw_get_text', {
     publication_id: z.string().optional().describe('Senado publication record identifier.'),
     source_date: z.string().optional().describe('Date of the source used for comparison.'),
     source_date_basis: z
-      .enum(['official_publication', 'senado_publication_record', 'planalto_last_modified'])
+      .enum([
+        'official_publication',
+        'senado_publication_record',
+        'planalto_last_modified',
+        'as_of',
+      ])
       .optional()
-      .describe('Publisher metadata supporting source_date.'),
+      .describe('Publisher metadata or the requested as_of date used for comparison.'),
     observed_at: z.string().optional().describe('Time this text was retrieved.'),
+    truncated: z
+      .boolean()
+      .optional()
+      .describe(
+        'For served text, whether remaining_articles or acts_after_source.next_offset identifies more results to request.',
+      ),
     acts_after_source: z
       .object({
         status: z
           .enum(['known', 'unknown'])
           .describe('Whether the served text has a date that can be compared.'),
         reason: z.string().optional().describe('Why a date comparison is unavailable.'),
+        total: z
+          .int()
+          .nonnegative()
+          .optional()
+          .describe('Act entries after selection filtering, before paging.'),
+        next_offset: z
+          .int()
+          .positive()
+          .optional()
+          .describe('Next acts_offset when more entries remain.'),
+        other_act_count: z
+          .int()
+          .nonnegative()
+          .optional()
+          .describe(
+            'Count of distinct acts omitted from filtered reads because they affect only other placed provisions. For full history call brlaw_get_changes.',
+          ),
         acts: z
           .array(
-            datedAct
+            laterAct
               .extend({
-                date_basis: z
-                  .string()
-                  .describe(
-                    'publication when a publication date is recorded, signature otherwise.',
-                  ),
                 provisions: z
                   .array(
                     z
                       .object({
-                        dispositivo: z
-                          .string()
-                          .describe('Original Portuguese provision address as recorded by Senado.'),
+                        ...itemFields,
                         address: z
                           .string()
                           .optional()
                           .describe('Normalized address when the placement can be parsed.'),
-                        action: z.string().describe('Exact Portuguese action label.'),
-                        note: z
-                          .string()
-                          .optional()
-                          .describe('Portuguese note on the action when recorded.'),
                       })
                       .describe(
                         'Recorded change affecting a provision’s text, placement or force.',
@@ -121,30 +190,24 @@ export const getText = tool('brlaw_get_text', {
           )
           .optional()
           .describe(
-            'Later recorded acts affecting text, placement or force when the edition is dated.',
+            'Later acts, newest first. When all article selections have later_changes, only whole-norm acts and unplaced items remain here.',
           ),
       })
       .optional()
-      .describe('Later recorded changes, or the reason comparison is unavailable.'),
-    norm_revocation: datedAct
+      .describe(
+        'Later recorded changes, or the reason comparison is unavailable. Compare publication first, then signature. For as_of compare signature first, then publication.',
+      ),
+    measure_outcome: wholeNormAct
       .extend({
-        date: z
-          .string()
-          .optional()
-          .describe(
-            'Recorded publication date, or signature date when publication date is absent. Omitted when Senado records neither.',
-          ),
-        date_basis: z
-          .enum(['publication', 'signature', 'unknown'])
-          .describe('Which recorded date supports date, or unknown when the act is undated.'),
-        kind: z.string().describe('Exact Portuguese relation kind recorded by Senado.'),
-        note: z
-          .string()
-          .optional()
-          .describe(
-            'Portuguese note on the revocation when recorded, such as a later effective date.',
-          ),
+        outcome: z
+          .enum(['expired', 'rejected', 'converted', 'prejudiced'])
+          .describe('Disposition of this provisional measure recorded by Senado.'),
       })
+      .optional()
+      .describe(
+        'Latest recorded outcome of a provisional measure, regardless of the served edition.',
+      ),
+    norm_revocation: wholeNormAct
       .optional()
       .describe(
         'Act Senado records as revoking the whole norm permanently or by consolidation, whatever the source date. Absent when none is recorded, or when a restoration dated on or after it, or undated, cancels it. Provisional, conditional and partial revocations are not counted, so absence does not show the norm in force.',
@@ -152,7 +215,7 @@ export const getText = tool('brlaw_get_text', {
     notices: z
       .array(z.string())
       .optional()
-      .describe('Source, translation, republication and revocation-in-full notices.'),
+      .describe('Source, translation, republication, pagination and whole-norm evidence notices.'),
     markdown: z
       .string()
       .optional()
@@ -184,16 +247,44 @@ export const getText = tool('brlaw_get_text', {
         z
           .object({
             input: z.string().describe('Section ID or provision address from the request.'),
+            ...versionFields,
+            descendants: z
+              .array(
+                z
+                  .object({
+                    address: z.string().describe('Address of the included child provision.'),
+                    ...versionFields,
+                  })
+                  .describe('Provenance for a child included in the selected text.'),
+              )
+              .optional()
+              .describe('Child version intervals and notes in reading order.'),
             status: z
               .enum(['found', 'revoked', 'not_found', 'ambiguous'])
               .describe(
-                'Outcome for this section or provision, judged on the current text with or without include_superseded.',
+                'Outcome on the requested date or edition. With or without include_superseded, status uses the active text of the served edition.',
               ),
             markdown: z
               .string()
               .optional()
               .describe(
-                'Selected official text as Markdown, or a surviving publisher note for a revoked provision. With include_superseded, a revoked or not_found provision also carries its struck wording.',
+                'Selected official text as Markdown, or a surviving publisher note for a revoked provision. With include_superseded, a revoked or not_found provision may also carry struck wording from Planalto.',
+              ),
+            separate_texts: z
+              .array(
+                z
+                  .object({
+                    section_id: z
+                      .string()
+                      .describe('Containing section ID for the same edition and markup option.'),
+                    heading: z.string().describe('Heading from the publication outline.'),
+                    markdown: z.string().describe('Wording in this numbered text.'),
+                  })
+                  .describe('One occurrence in a separately numbered text.'),
+              )
+              .optional()
+              .describe(
+                'Instead of joined markdown when numbering restarts in the same scope, in page order.',
               ),
             same_as_selection: z
               .int()
@@ -220,10 +311,10 @@ export const getText = tool('brlaw_get_text', {
               ),
             later_changes: z
               .array(
-                datedAct
+                laterAct
                   .extend({
+                    ...itemFields,
                     address: z.string().describe('Normalized address of the recorded change.'),
-                    action: z.string().describe('Exact Portuguese action label.'),
                     scope: z
                       .literal('enclosing')
                       .optional()
@@ -235,7 +326,7 @@ export const getText = tool('brlaw_get_text', {
               )
               .optional()
               .describe(
-                'Later recorded changes for a provision whose scope and source date are known. Whole-norm acts are listed in acts_after_source, not here.',
+                'Changes for a known scope and date. Senado may leave the numbered text unspecified when an address repeats. Check acts_after_source for later whole-norm acts.',
               ),
           })
           .describe('Outcome and evidence for one requested section or provision.'),
@@ -267,15 +358,22 @@ export const getText = tool('brlaw_get_text', {
   }),
   async handler(input, ctx) {
     const { provisionAddress: _, ...hit } = await resolve(input.norm, ctx.signal);
-    if (!hit.found) return hit;
+    if (!hit.found) return selectorMiss(hit);
     const request =
       hit.provision && !input.sections && !input.articles
         ? { ...input, articles: [hit.provision] }
         : input;
+    const text = await readText(hit.record, request, ctx.signal);
     return {
       found: true,
       norm_id: hit.record.id,
-      ...(await readText(hit.record, request, ctx.signal)),
+      ...text,
+      ...(text.kind !== 'unavailable' && {
+        truncated:
+          (text.kind === 'selected' && Boolean(text.remaining_articles?.length)) ||
+          (text.acts_after_source.status === 'known' &&
+            text.acts_after_source.next_offset !== undefined),
+      }),
     };
   },
   format: jsonContent,

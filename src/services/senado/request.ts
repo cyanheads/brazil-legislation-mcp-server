@@ -4,6 +4,7 @@ import { rateLimited, serviceUnavailable, timeout } from '@cyanheads/mcp-ts-core
 
 const sources = {
   senado: { origins: ['https://legis.senado.leg.br'], intervalMs: 250, deadlineMs: 20_000 },
+  normas_leg: { origins: ['https://normas.leg.br'], intervalMs: 0, deadlineMs: 20_000 },
   planalto: {
     origins: ['https://www.planalto.gov.br', 'https://planalto.gov.br'],
     intervalMs: 0,
@@ -35,7 +36,7 @@ const userAgent =
   'Mozilla/5.0 (compatible; brazil-legislation-mcp-server; +https://github.com/cyanheads/brazil-legislation-mcp-server)';
 const transientStatuses = new Set([408, 429, 500, 502, 503, 504]);
 const redirectStatuses = new Set([301, 302, 303, 307, 308]);
-const nextStartMs = { senado: 0, planalto: 0, lexml: 0 };
+const nextStartMs = { senado: 0, normas_leg: 0, planalto: 0, lexml: 0 };
 const retryStepMs = 500;
 const planaltoWaiters = new Set<() => void>();
 let planaltoActive = 0;

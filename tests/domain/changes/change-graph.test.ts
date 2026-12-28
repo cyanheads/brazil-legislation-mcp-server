@@ -3,6 +3,7 @@ import { expect, it } from 'vitest';
 import {
   actClass,
   changesAfter,
+  measureOutcome,
   normRevocation,
   projectChanges,
   provisionRelation,
@@ -600,6 +601,78 @@ it('lists an item-less revocation in full recorded after the source date', () =>
   ]);
   const undated = wholeNorm(permanentRevocation, '6', {});
   expect(changesAfter({ ...record, relations: [undated] }, '1900-01-01')).toEqual([]);
+});
+
+it('limits outcomes and their dated evidence to incoming MP dispositions in the Senado vocabulary', () => {
+  const allowed = new Map([
+    ['Declaração de Rejeição', 'rejected'],
+    ['Declaração de Vigência Encerrada', 'expired'],
+    ['Declaração de Prejudicialidade', 'prejudiced'],
+    ['Declaração de Conversão em Lei', 'converted'],
+    ['Declaração de Conversão em Lei com Alteração', 'converted'],
+    ['Declaração de Conversão em Lei sem Alteração', 'converted'],
+  ]);
+  expect(relationLabels).toEqual(expect.arrayContaining([...allowed.keys()]));
+  for (const kind of relationLabels) {
+    const edge = wholeNorm(kind, '2', { date_signed: '2021-01-02' });
+    const norm = { ...record, type: 'MPV-cs', relations: [edge] };
+    expect(measureOutcome(norm)?.outcome, kind).toBe(allowed.get(kind));
+    expect(measureOutcome({ ...norm, type: 'LEI-n' }), kind).toBeUndefined();
+    expect(
+      measureOutcome({ ...norm, relations: [{ ...edge, direction: 'changes' }] }),
+    ).toBeUndefined();
+    const acts = changesAfter(norm, '2021-01-01');
+    expect(acts, kind).toHaveLength(allowed.has(kind) || revokedInFull.includes(kind) ? 1 : 0);
+  }
+});
+
+it('keeps a dated MP outcome separate from provisional revocations and undated evidence', () => {
+  const prior = wholeNorm('Declaração de Revogação Provisória da Norma no Todo', '1', {
+    date_signed: '2020-06-10',
+  });
+  const outcome = {
+    ...wholeNorm('Declaração de Prejudicialidade', '2', {}),
+    note: 'Tramitação encerrada.',
+  };
+  const norm = { ...record, type: 'MPV-ss', relations: [prior, outcome] };
+  expect(normRevocation(norm)).toBeUndefined();
+  expect(measureOutcome(norm)).toEqual({
+    id: '2',
+    name: 'Ato 2',
+    kind: outcome.kind,
+    note: outcome.note,
+    outcome: 'prejudiced',
+    date_basis: 'unknown',
+  });
+  expect(changesAfter(norm, '2000-01-01')).toEqual([]);
+  const dated = {
+    ...outcome,
+    act_id: '3',
+    date_signed: '2020-06-11',
+    date_published: '2020-06-12',
+  };
+  for (const relations of [
+    [prior, outcome, dated],
+    [dated, outcome, prior],
+  ]) {
+    const mp = { ...norm, relations };
+    expect(measureOutcome(mp)).toMatchObject({
+      id: '3',
+      date_basis: 'publication',
+      date: '2020-06-12',
+    });
+    expect(changesAfter(mp, '2020-06-11')).toMatchObject([
+      { id: '3', provisions: [], relation_note: outcome.note },
+    ]);
+    expect(changesAfter(mp, '2020-06-11', 'signature')).toEqual([]);
+    expect(changesAfter(mp, '2020-06-10', 'signature')).toMatchObject([
+      { date: '2020-06-11', date_basis: 'signature' },
+    ]);
+  }
+  const published = { ...outcome, date_published: '2020-06-12' };
+  expect(
+    changesAfter({ ...norm, relations: [published] }, '2020-06-11', 'signature'),
+  ).toMatchObject([{ date_basis: 'publication' }]);
 });
 
 it('lists exactly the revocation-in-full kinds of the relation vocabulary as item-less acts', () => {

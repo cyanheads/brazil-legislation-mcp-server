@@ -100,16 +100,21 @@ it('preserves whole-norm edges, unparsed source addresses and outgoing ownership
     total: 8,
     unclassified_count: 1,
     notices: [],
+    relations: [
+      { direction: 'changes', act_id: '613730' },
+      { kind: 'Relação exclusiva da fonte' },
+      { kind: alteration, act_id: '30762959' },
+    ],
     rows: expect.arrayContaining([
       {
         norm_id: '613730',
         address: 'Art. 26',
-        acts: [expect.objectContaining({ direction: 'changes' })],
+        acts: [{ relation: 0, items: [expect.objectContaining({ action: ordinary })] }],
       },
       {
         norm_id: id,
         address: null,
-        acts: [expect.objectContaining({ items: [], kind: 'Relação exclusiva da fonte' })],
+        acts: [{ items: [], relation: 1 }],
       },
       {
         norm_id: id,
@@ -130,6 +135,51 @@ it('preserves whole-norm edges, unparsed source addresses and outgoing ownership
     ]),
   });
   expect(await call({ norm: id, actions: ['Acréscimo'] })).toMatchObject({ total: 0, rows: [] });
+});
+
+it('shares identical metadata across groups while keeping every distinct relation of an act', async () => {
+  const edge = {
+    ...fixture.vides.vide[0],
+    itens: {
+      item: [
+        { dispositivo: 'Art. 1', comentario: ordinary },
+        { dispositivo: 'Art. 2', comentario: ordinary },
+      ],
+    },
+  };
+  network({
+    ...fixture,
+    vides: {
+      vide: [
+        edge,
+        { ...edge, nota: 'Texto.' },
+        { ...edge, pagina: '12' },
+        { ...edge, comentario: 'Declaração de Legislação Correlata' },
+      ],
+    },
+  });
+  const ungrouped = await call({ norm: id });
+  expect(ungrouped).not.toHaveProperty('relations');
+  const grouped = await call({ norm: id, view: 'by_article' });
+  expect(grouped.relations).toMatchObject([
+    { kind: alteration },
+    { note: 'Texto.' },
+    { publication: { page: '12' } },
+    { kind: 'Declaração de Legislação Correlata' },
+  ]);
+  expect(grouped.rows).toHaveLength(2);
+  for (const row of grouped.rows ?? []) {
+    if (!('acts' in row)) throw new Error('Expected grouped rows.');
+    expect(row.acts.map((a) => a.relation)).toEqual([0, 1, 2, 3]);
+    for (const ref of row.acts) {
+      expect(Object.keys(ref).sort()).toEqual(['items', 'relation']);
+      const full = ungrouped.rows?.[ref.relation];
+      if (!full || !('items' in full)) throw new Error('Missing relation.');
+      const { items, ...metadata } = full;
+      expect(grouped.relations?.[ref.relation]).toEqual(metadata);
+      expect(ref.items).toEqual(items.filter((item) => item.address === row.address));
+    }
+  }
 });
 
 it('keeps omitted and empty history filters equivalent', async () => {
@@ -467,11 +517,12 @@ it.each([
   expect(await call({ norm: '527942, Art. 359-M', view: 'by_article' })).toMatchObject({
     provision: 'Art. 359-M',
     total: 2,
+    relations: [{ act_id: '34803754' }],
     rows: [
-      { address: 'Art. 359-M, caput', acts: [{ act_id: '34803754' }] },
+      { address: 'Art. 359-M, caput', acts: [{ relation: 0 }] },
       {
         address: 'Art. 359-M, pena',
-        acts: [{ act_id: '34803754', items: [{ senado_address: 'Art. 359-M, Pena  ' }] }],
+        acts: [{ relation: 0, items: [{ senado_address: 'Art. 359-M, Pena  ' }] }],
       },
     ],
   });
@@ -552,9 +603,10 @@ it.each([
     'Art. 180, § 8º',
     'Art. 180, pena',
   ]);
+  expect(byArticle.relations?.[2]).toMatchObject({ act_id: '43212112' });
   expect(byArticle.rows?.at(-1)).toMatchObject({
     norm_id: '527942',
-    acts: [{ act_id: '43212112', items: [penalty] }],
+    acts: [{ relation: 2, items: [penalty] }],
   });
   expect(await call({ norm: '527942, Art. 180, caput' })).toMatchObject({
     total: 2,
@@ -819,14 +871,17 @@ it('binds continuation to scope even when a narrower provision selects the same 
     page_token: expect.any(String),
   });
   expect(page.rows).toHaveLength(200);
+  expect(page.relations).toMatchObject([{ act_id: '30762959' }]);
   const next = { ...input, offset: 200, page_token: page.page_token };
   expect(await call(next)).toMatchObject({
-    rows: [{ address: 'Art. 26, § 1º, CCI' }],
+    rows: [{ address: 'Art. 26, § 1º, CCI', acts: [{ relation: 0 }] }],
+    relations: [{ act_id: '30762959' }],
     truncated: false,
   });
   expect(await call({ ...next, offset: 203 })).toMatchObject({
     total: 201,
     rows: [],
+    relations: [],
     truncated: false,
     notices: [expect.stringMatching(/maximum page size/i)],
   });

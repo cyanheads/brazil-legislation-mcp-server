@@ -1491,6 +1491,8 @@ it('lists a revocation in full after the date of a compilation that still prints
   expect(result).toHaveProperty('norm_revocation', agrotoxicosRevocation);
   expect(result).toHaveProperty('acts_after_source', {
     status: 'known',
+    total: 1,
+    other_act_count: 0,
     acts: [{ ...revokedBy14785, date_basis: 'publication', provisions: [] }],
   });
   expect(fetchUpstream).toHaveBeenCalledTimes(1);
@@ -1648,12 +1650,16 @@ it.each([
     });
     if (result.kind !== 'selected' || result.acts_after_source.status !== 'known')
       throw new Error('Expected dated acts after the source.');
+    expect(result.acts_after_source).toMatchObject({
+      total: 1,
+      other_act_count: 2,
+      acts: [{ id: '36936810', relation_note: 'A revogação entra em vigor em 30/12/2023.' }],
+    });
+    const full = await readText(senadoDetail(registroPrecos(vides)), {}, signal);
+    if (full.kind !== 'whole' || full.acts_after_source.status !== 'known')
+      throw new Error('Expected the complete dated edition.');
     expect(
-      result.acts_after_source.acts.map(({ id, date, provisions }) => [
-        id,
-        date,
-        provisions.length,
-      ]),
+      full.acts_after_source.acts.map(({ id, date, provisions }) => [id, date, provisions.length]),
     ).toEqual([
       ['36936810', '2023-03-31', 0],
       ['27465077', '2018-08-31', 2],
@@ -1928,6 +1934,8 @@ const penaltyBy15397 = {
   id: '43212112',
   name: 'Lei nº 15.397 de 30/04/2026',
   date: '2026-05-04',
+  date_basis: 'publication',
+  dispositivo: 'Art. 180, Pena/Penalidade  ',
   address: 'Art. 180, pena',
   action: 'Alteração',
 };
@@ -1935,6 +1943,8 @@ const art180By9426 = {
   id: '551302',
   name: 'Lei nº 9.426 de 24/12/1996',
   date: '1996-12-26',
+  date_basis: 'publication',
+  dispositivo: 'Art. 180 ',
   address: 'Art. 180',
   action: 'Alteração',
 };
@@ -1989,7 +1999,18 @@ it('lists a later penalty-line change under its article and caput, never a parag
       reason: 'No matching provision appears in the served text.',
       later_changes: [penaltyBy15397, { ...art180By9426, scope: 'enclosing' }],
     });
-    expect(result).toHaveProperty(
+    expect(result.acts_after_source).toEqual({
+      status: 'known',
+      total: 0,
+      other_act_count: 0,
+      acts: [],
+    });
+    const full = await readText(
+      senadoDetail({ ...codigoPenal, vides: { vide: vides } }),
+      { version: 'as_published' },
+      signal,
+    );
+    expect(full).toHaveProperty(
       'acts_after_source.acts',
       expect.arrayContaining([
         expect.objectContaining({

@@ -2,6 +2,7 @@
 import { createHash } from 'node:crypto';
 import { z } from '@cyanheads/mcp-ts-core';
 import { conflict, invalidParams } from '@cyanheads/mcp-ts-core/errors';
+import type { resolveRequest } from '../../domain/citations/resolve.js';
 import { normSummarySchema } from '../../services/senado/types.js';
 
 export const annotations = {
@@ -70,8 +71,8 @@ export const coverageSchema = z
   .describe('Coverage and readiness of the local federal legislation index.');
 const link = z
   .object({
-    label: z.string().describe('Link text as published by the source.'),
-    url: z.string().describe('Source link URL.'),
+    label: z.string().describe('Published link text.'),
+    url: z.string().describe('Source URL.'),
   })
   .describe('Labeled source link.');
 const fichaField = z
@@ -96,9 +97,7 @@ export const lexmlResult = z
       .array(fichaField)
       .optional()
       .describe('Available LexML metadata fields in source order.'),
-    bill_of_origin: fichaField
-      .optional()
-      .describe('Projeto de Origem entry when the record identifies a bill of origin.'),
+    bill_of_origin: fichaField.optional().describe('Projeto de Origem, the originating bill.'),
     camara_url: z
       .string()
       .optional()
@@ -125,7 +124,7 @@ export const lexmlResult = z
           .describe('Doctrine offset to request when more rows remain.'),
       })
       .optional()
-      .describe('Paged Doutrina Referenciada table when the LexML record is available.'),
+      .describe('Paged Doutrina Referenciada from LexML.'),
   })
   .describe('Exact-URN LexML metadata or an availability result.');
 export const parsedSelector = z
@@ -133,7 +132,7 @@ export const parsedSelector = z
     kind: z
       .enum(['id', 'urn', 'nickname', 'citation', 'invalid'])
       .describe('Recognized selector form.'),
-    id: z.string().optional().describe('Digits from a direct Senado ID.'),
+    id: z.string().optional().describe('Direct Senado ID.'),
     urn: z.string().optional().describe('Brazilian LexML URN as looked up, lowercased.'),
     outside: z
       .boolean()
@@ -141,18 +140,15 @@ export const parsedSelector = z
       .describe(
         'Whether the URN names a state or municipal jurisdiction, answered from LexML metadata without a Senado lookup.',
       ),
-    nickname: z.string().optional().describe('Portuguese nickname parsed from the selector.'),
-    type: z.string().optional().describe('Senado type code parsed from a citation.'),
-    number: z.string().optional().describe('Norm number parsed from a numbered citation.'),
+    nickname: z.string().optional().describe('Portuguese nickname.'),
+    type: z.string().optional().describe('Senado type code.'),
+    number: z.string().optional().describe('Cited norm number.'),
     reissue: z
       .string()
       .optional()
       .describe('Reissue suffix of a provisional measure, such as 2 in MP 2.200-2.'),
-    years: z
-      .array(z.int())
-      .optional()
-      .describe('Possible signature years parsed from a numbered citation.'),
-    date: z.iso.date().optional().describe('Complete signature date parsed from the citation.'),
+    years: z.array(z.int()).optional().describe('Candidate signature years.'),
+    date: z.iso.date().optional().describe('Cited signature date.'),
     sequence: z
       .string()
       .optional()
@@ -171,16 +167,33 @@ export const missFields = {
     .array(normSummarySchema)
     .optional()
     .describe('Possible matches when the selector is ambiguous.'),
-  lexml: lexmlResult.optional(),
   parsed: parsedSelector.optional(),
   provision: z.string().optional().describe('Provision parsed from the citation.'),
   metadata_only: z
     .boolean()
     .optional()
-    .describe(
-      'True when the URN is outside the Senado base, so LexML is its only source. Check lexml.status for whether LexML returned metadata.',
-    ),
+    .describe('Only LexML metadata can be requested for this URN outside the Senado base.'),
 };
+
+/** Text and history retain the resolution outcome but leave LexML records to the metadata tools. */
+export function selectorMiss(
+  hit: Extract<Awaited<ReturnType<typeof resolveRequest>>, { found: false }>,
+) {
+  if (!('lexml' in hit)) return hit;
+  const { lexml, ...miss } = hit;
+  if (miss.reason !== 'outside_base') return miss;
+  const status =
+    lexml.status === 'unavailable'
+      ? 'LexML could not be verified. '
+      : lexml.status === 'not_found'
+        ? 'LexML did not find this URN. '
+        : '';
+  return {
+    ...miss,
+    guidance: `${status}Use brlaw_get_norm or brlaw_lookup_citation to check LexML metadata for this URN.`,
+  };
+}
+
 export const pageInput = {
   limit: z
     .int()

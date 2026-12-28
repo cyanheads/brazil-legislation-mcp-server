@@ -1,7 +1,7 @@
 /** @fileoverview Pages the provision-level relations between federal norms and judicial decisions. */
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
-import { projectChanges } from '../../../domain/changes/change-graph.js';
+import { changePage, projectChanges } from '../../../domain/changes/change-graph.js';
 import { resolveChangeLabels } from '../../../domain/changes/filter-labels.js';
 import { parseRequest, resolveRequest } from '../../../domain/citations/resolve.js';
 import { mirror } from '../../../services/mirror/mirror.js';
@@ -15,6 +15,7 @@ import {
   pageInfo,
   pageInput,
   pageOutput,
+  selectorMiss,
 } from '../contracts.js';
 
 const directions = ['changed_by', 'changes'] as const;
@@ -172,7 +173,9 @@ export const getChanges = tool('brlaw_get_changes', {
       ),
     view: viewSchema
       .default('by_act')
-      .describe('by_act groups by related act. by_article groups by affected norm and provision.'),
+      .describe(
+        'by_act groups by related act. by_article groups by affected norm and provision, with each act linked to its page’s relations by index.',
+      ),
     actions: z
       .array(z.string())
       .optional()
@@ -224,6 +227,12 @@ export const getChanges = tool('brlaw_get_changes', {
       })
       .optional()
       .describe('Effective direction, view and selection filters.'),
+    relations: z
+      .array(act.omit({ items: true }).describe('Metadata for one distinct relation on this page.'))
+      .optional()
+      .describe(
+        'Only for by_article. Distinct relations in order of first appearance on this page.',
+      ),
     rows: z
       .array(
         z
@@ -236,7 +245,19 @@ export const getChanges = tool('brlaw_get_changes', {
                   .string()
                   .nullable()
                   .describe('Affected provision address, or null for a whole-norm relation.'),
-                acts: z.array(act).describe('Acts affecting this provision or whole norm.'),
+                acts: z
+                  .array(
+                    z
+                      .object({
+                        relation: z
+                          .int()
+                          .nonnegative()
+                          .describe('Zero-based index in this page’s relations.'),
+                        items: act.shape.items,
+                      })
+                      .describe('Actions attributed to one relation.'),
+                  )
+                  .describe('Acts affecting this provision or whole norm.'),
               })
               .describe('Related acts grouped by affected norm and provision.'),
           ])
@@ -266,7 +287,7 @@ export const getChanges = tool('brlaw_get_changes', {
     if (provision && input.direction !== 'changed_by')
       throw ctx.fail('invalid_change_direction', 'A provision can only scope changed_by history.');
     const { provisionAddress: _, ...hit } = await resolveRequest(request, ctx.signal);
-    if (!hit.found) return hit;
+    if (!hit.found) return selectorMiss(hit);
     const { norm: _norm, limit, offset, page_token, ...filters } = input;
     const record = hit.record;
     const selection = { ...filters };
@@ -336,7 +357,7 @@ export const getChanges = tool('brlaw_get_changes', {
       norm_id: record.id,
       ...(provision && { provision: provision.address }),
       filters,
-      rows,
+      ...changePage(rows, filters.view),
       unclassified_count,
       filter_may_exclude_unclassified,
       ...pageInfo(

@@ -48,12 +48,16 @@ function family(record: NormRecord) {
   return record.type?.split('-')[0];
 }
 
-function candidates(record: NormRecord): string[] {
+function candidates(record: NormRecord, superseded: boolean): string[] {
   const type = family(record);
   if (!type) return [];
   const n = record.number ?? '';
   const known = exception.get(`${type}:${n}:${record.date_signed}`);
-  if (known) return [known];
+  if (known) {
+    if (superseded && known.endsWith('compilado.htm'))
+      return [known.replace(/compilado\.htm$/, '.htm'), known];
+    return [known];
+  }
   if (!/^\d+$/.test(n)) return [];
   const year = Number(record.date_signed.slice(0, 4));
   const spec = modern.get(type);
@@ -64,7 +68,9 @@ function candidates(record: NormRecord): string[] {
   const padded = n.padStart(4, '0');
   if (type === 'DEC') {
     const stem = year <= 2000 ? `decreto/d${padded}` : `decreto/${year}/d${n}`;
-    return [`${stem}compilado.htm`, `${stem}.htm`];
+    return superseded
+      ? [`${stem}.htm`, `${stem}compilado.htm`]
+      : [`${stem}compilado.htm`, `${stem}.htm`];
   }
   if (type === 'MPV') {
     const reissue = mpReissue(record);
@@ -72,12 +78,16 @@ function candidates(record: NormRecord): string[] {
     return [`mpv/${file}`, `mpv/antigas_${year}/${file}`];
   }
   if (type === 'LEI') {
-    const paths = new Set([`leis/${year}/l${n}compilada.htm`]);
-    if (year === 2001) paths.add(`leis/leis_2001/l${n}.htm`);
-    if (year === 2002) paths.add(`leis/2002/l${n}.htm`);
-    paths.add(`leis/l${padded}.htm`);
-    paths.add(`leis/l${n}.htm`);
-    return [...paths];
+    const compiled = `leis/${year}/l${n}compilada.htm`;
+    const legacy = [`leis/l${padded}.htm`, `leis/l${n}.htm`] as const;
+    const annotated =
+      year === 2001
+        ? `leis/leis_2001/l${n}.htm`
+        : year === 2002
+          ? `leis/2002/l${n}.htm`
+          : legacy[0];
+    const first = superseded ? [annotated, compiled] : [compiled, annotated];
+    return [...new Set([...first, ...legacy])];
   }
   if (type === 'LCP') return [`leis/lcp/lcp${n}.htm`];
   if (type === 'DEL') return [`decreto-lei/del${n}.htm`];
@@ -151,7 +161,7 @@ export async function readPlanalto(
   notes: string[],
   caller: AbortSignal,
 ) {
-  const paths = candidates(record);
+  const paths = candidates(record, superseded);
   if (!paths.length) {
     notes.push('Planalto has no supported candidate mapping for this norm.');
     return;

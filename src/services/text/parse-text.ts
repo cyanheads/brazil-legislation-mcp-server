@@ -2,6 +2,7 @@
 
 import { type Cheerio, type CheerioAPI, load } from 'cheerio';
 import {
+  annexHeading,
   articleNumberPattern,
   formatProvision,
   type ProvisionAddress,
@@ -38,7 +39,6 @@ const ignored =
   'script, style, template, noscript, iframe, img, svg, object, embed, [hidden], [style*="display:none" i], [style*="display: none" i]';
 const adct =
   /^(?:ato (?:das|de) disposi[cç][oõ]es constitucionais transit[oó]rias|act (?:of|on) (?:the )?transitional constitutional provisions|acte des dispositions constitutionnelles transitoires|ADCT)\b/i;
-const annexHeading = /^(?:anexo|annex(?:e)?|schedule)\b(?:\s+(?:[0-9]+|[IVXLCDM]+|[A-Z])\b)?/i;
 const headings: [number, RegExp][] = [
   [0, annexHeading],
   [
@@ -117,6 +117,11 @@ function isCentered(element: Cheerio<Element>): boolean {
   );
 }
 
+/** Only centered titles use spaced capitals for ANEXO. Preserve the printed heading in the text. */
+function headingText(value: string, centered: boolean) {
+  return centered ? value.replace(/^A N E X O\b/i, 'ANEXO') : value;
+}
+
 function compact(value: string): string {
   return value
     .replace(/\u00ad/g, '')
@@ -141,7 +146,8 @@ function safeHref(href: string | undefined, source: string): string | undefined 
   return undefined;
 }
 
-function render(
+/** Render one source node, resolving links against the verified edition URL. */
+export function render(
   $: CheerioAPI,
   node: Element,
   source: string,
@@ -271,7 +277,7 @@ export function parseText($: CheerioAPI, url: string, historical: boolean): Pars
   const indentation = new Set<Element>();
   // A paragraph can hold many anchors: read each paragraph's label once.
   const labels = new Map<Element | undefined, string | undefined>();
-  $('body blockquote a[name]').each((_, node) => {
+  $('body :is(blockquote, li) a[name]').each((_, node) => {
     const anchor = $(node);
     const name = anchor.attr('name')?.toLowerCase();
     const paragraph = anchor.closest('p');
@@ -281,7 +287,21 @@ export function parseText($: CheerioAPI, url: string, historical: boolean): Pars
     const printed = labels.get(element);
     const number = printed && printedArticle(printed)?.value;
     if (number && name === `art${number.replaceAll('-', '').toLowerCase()}`) {
-      for (const wrapper of paragraph.parents('blockquote').toArray()) indentation.add(wrapper);
+      for (const wrapper of paragraph.parentsUntil('table', 'blockquote, li').toArray())
+        indentation.add(wrapper);
+    }
+  });
+  // A label model or another paragraph can precede a nested structural heading.
+  $('body blockquote p').each((_, node) => {
+    const paragraph = $(node);
+    if (!isCentered(paragraph)) return;
+    const title = headingText(
+      compact(paragraph.clone().find('br').replaceWith(' ').end().text()),
+      true,
+    );
+    if (adct.test(title) || headings.some(([, pattern]) => pattern.test(title))) {
+      for (const wrapper of paragraph.parentsUntil('table', 'blockquote').toArray())
+        indentation.add(wrapper);
     }
   });
   const blocks: TextBlock[] = [];
@@ -309,7 +329,8 @@ export function parseText($: CheerioAPI, url: string, historical: boolean): Pars
     if (/(?:este texto n[aã]o substitui|n[aã]o substitui o publicado)/i.test(active))
       notices.push(active);
     const adctHeading = adct.test(active);
-    const group = headings.find(([, pattern]) => pattern.test(active));
+    const title = headingText(active, centered === true);
+    const group = headings.find(([, pattern]) => pattern.test(title));
     const isHeading =
       adctHeading ||
       group ||
@@ -332,7 +353,7 @@ export function parseText($: CheerioAPI, url: string, historical: boolean): Pars
     if (adctHeading || group?.[0] === 0) {
       scope = adctHeading
         ? 'ADCT'
-        : parseProvision(annexHeading.exec(active)?.[0] ?? '')?.address.toUpperCase();
+        : parseProvision(annexHeading.exec(title)?.[0] ?? '')?.address.toUpperCase();
     }
     if (isHeading && !component) {
       if (adctHeading || group) path = [];
@@ -385,6 +406,20 @@ export function parseText($: CheerioAPI, url: string, historical: boolean): Pars
     }
     if (node.type !== 'tag') return;
     const element = $(node);
+    // A nested quotation at the start of an indent does not quote its following siblings.
+    if (node.name === 'blockquote') {
+      const first = node.children.find(
+        (child) => child.type === 'tag' || (child.type === 'text' && compact(child.data)),
+      );
+      if (
+        first &&
+        !(first.type === 'tag' && first.name === 'blockquote') &&
+        /^["“„«‘]/u.test(compact($(first).text()))
+      ) {
+        add(render($, node, url, historical), '', '');
+        return;
+      }
+    }
     if (indentation.has(node) || (!element.is(block) && element.find(block).length)) {
       node.children.forEach(visit);
       return;

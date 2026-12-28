@@ -453,6 +453,76 @@ it('keeps a second-page LexML doctrine row with its provision, edition and sourc
   );
 });
 
+it('defaults empty form fields before selecting an edition or change view', async () => {
+  network({
+    [`${api}${id}.json`]: () => detail(),
+    [publicationUrl]: () => new Response('<p>Art. 1º Dados pessoais.</p>'),
+  });
+  const edition: Record<string, unknown> = { version: '', language: '' };
+  const filters: Record<string, unknown> = { direction: '', view: '', date_from: '', date_to: '' };
+  success(
+    await runToolContract(tools.getText, {
+      norm: id,
+      ...edition,
+      publication_id: '27457354',
+    }),
+    { found: true, requested_version: 'publication', requested_language: 'pt' },
+  );
+  success(
+    await runToolContract(tools.getText, {
+      norm: id,
+      version: 'as_published',
+      publication_id: '',
+    }),
+    { found: true, requested_version: 'as_published' },
+  );
+  success(
+    await runToolContract(tools.getChanges, {
+      norm: id,
+      ...filters,
+    }),
+    { found: true, filters: { direction: 'changed_by', view: 'by_act' }, total: 1 },
+  );
+});
+
+it.each(['getText', 'getChanges'] as const)(
+  'routes outside-base metadata from %s to the lookup tools',
+  async (name) => {
+    const outside = 'urn:lex:br;sao.paulo:estadual:lei:2011-12-26;14662';
+    network({
+      [`https://www.lexml.gov.br/urn/${outside}`]: () => new Response(null, { status: 403 }),
+    });
+    const tool = tools[name];
+    const miss = success(await runToolContract(tool, { norm: outside }), {
+      found: false,
+      metadata_only: true,
+      reason: 'outside_base',
+      parsed: { urn: outside },
+      guidance: expect.stringMatching(/brlaw_get_norm.*brlaw_lookup_citation/),
+    });
+    expect(miss).not.toHaveProperty('lexml');
+    expect(tool.output.shape).not.toHaveProperty('lexml');
+  },
+);
+
+it.each(['getText', 'getChanges'] as const)(
+  'retains confirmed federal misses in %s without a LexML record',
+  async (name) => {
+    const missing = 'urn:lex:br:federal:lei:2018-08-14;99999';
+    network({
+      [`${api}urn.json?urn=${encodeURIComponent(missing)}`]: noDetail,
+      [`https://www.lexml.gov.br/urn/${missing}`]: () =>
+        new Response('<title>Resolver de URN :: urn não encontrada</title>'),
+    });
+    const miss = success(await runToolContract(tools[name], { norm: missing }), {
+      found: false,
+      reason: 'not_found',
+      guidance: expect.stringContaining('Neither Senado nor LexML'),
+    });
+    expect(miss).not.toHaveProperty('lexml');
+  },
+);
+
 it('pages the LexML doctrine of an outside-base URN', async () => {
   const outside = 'urn:lex:br;sao.paulo:estadual:lei:2011-12-26;14662';
   network({
@@ -993,6 +1063,8 @@ it('matches later wording evidence within the resolved constitutional scope', as
       id: later.codnormaposterior,
       name: later.nomeNormaPosterior,
       date: '2018-12-27',
+      date_basis: 'signature',
+      dispositivo: 'CF, Art. 7, Caput, Inciso 1',
       action: 'Alteração',
       address: 'CF, Art. 7º, I',
     },
@@ -1002,6 +1074,8 @@ it('matches later wording evidence within the resolved constitutional scope', as
       id: later.codnormaposterior,
       name: later.nomeNormaPosterior,
       date: '2018-12-27',
+      date_basis: 'signature',
+      dispositivo: 'ADCT, Art. 7, § 1º',
       action: 'Alteração',
       address: 'ADCT, Art. 7º, § 1º',
     },
@@ -1009,6 +1083,8 @@ it('matches later wording evidence within the resolved constitutional scope', as
       id: later.codnormaposterior,
       name: later.nomeNormaPosterior,
       date: '2018-12-27',
+      date_basis: 'signature',
+      dispositivo: 'ADCT, Art. 7',
       action: 'Alteração',
       address: 'ADCT, Art. 7º',
       scope: 'enclosing',
@@ -1442,11 +1518,12 @@ it('groups nested provisions by affected act in both directions and continues to
       norm_id: id,
       total: 3,
       next_offset: 1,
+      relations: [{ direction: 'changes', act_id: '613730' }],
       rows: [
         {
           norm_id: '613730',
           address: 'Art. 7º, I',
-          acts: [{ direction: 'changes', items: [{ action: 'Acréscimo' }] }],
+          acts: [{ relation: 0, items: [{ action: 'Acréscimo' }] }],
         },
       ],
     }),
@@ -1457,14 +1534,14 @@ it('groups nested provisions by affected act in both directions and continues to
     {
       total: 3,
       next_offset: 2,
+      relations: [{ direction: 'changed_by', act_id: '30762959' }],
       rows: [
         {
           norm_id: id,
           address: 'Art. 26, § 1º, II',
           acts: [
             {
-              direction: 'changed_by',
-              act_id: '30762959',
+              relation: 0,
               items: [
                 {
                   action: 'Alteração',
@@ -1480,6 +1557,7 @@ it('groups nested provisions by affected act in both directions and continues to
   );
   success(await runToolContract(tools.getChanges, { ...input, date_from: '2020-01-01' }), {
     total: 0,
+    relations: [],
     rows: [],
   });
   failure(

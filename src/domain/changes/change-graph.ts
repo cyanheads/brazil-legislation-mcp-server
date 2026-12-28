@@ -1,6 +1,12 @@
 /** @fileoverview Projects Senado relation edges into amendment history and dated text evidence. */
 import type { NormRecord, NormSummary, RawRelation } from '../../services/senado/types.js';
-import { formatProvision, type ProvisionAddress, parseProvision } from '../citations/provision.js';
+import {
+  componentValue,
+  formatProvision,
+  type ProvisionAddress,
+  parseProvision,
+  scopeKey,
+} from '../citations/provision.js';
 
 /** Recorded item actions used as evidence of text changes or loss of force. */
 export const textChangingActions = [
@@ -107,20 +113,64 @@ export function summarizeChanges(edges: RawRelation[]) {
   return [...groups.values()];
 }
 
-/**
- * Dates describe the related acts recorded after the source date, independent of legal effect. A
- * revocation in full lists no provisions, nor does a restoration recorded beside one.
- */
-export function changesAfter(record: NormRecord, date: string) {
+const outcomes = new Map<string, 'expired' | 'rejected' | 'converted' | 'prejudiced'>([
+  ['Declaração de Vigência Encerrada', 'expired'],
+  ['Declaração de Rejeição', 'rejected'],
+  ['Declaração de Conversão em Lei', 'converted'],
+  ['Declaração de Conversão em Lei com Alteração', 'converted'],
+  ['Declaração de Conversão em Lei sem Alteração', 'converted'],
+  ['Declaração de Prejudicialidade', 'prejudiced'],
+]);
+
+function outcomeOf(record: NormRecord, edge: RawRelation) {
+  if (!record.type?.startsWith('MPV') || edge.direction !== 'changed_by') return;
+  return outcomes.get(edge.kind);
+}
+
+function wholeNormAct(edge: RawRelation) {
+  const day = edge.date_published ?? edge.date_signed;
+  return {
+    id: edge.act_id,
+    name: edge.act_name,
+    ...(day && { date: day }),
+    date_basis: edge.date_published
+      ? ('publication' as const)
+      : edge.date_signed
+        ? ('signature' as const)
+        : ('unknown' as const),
+    kind: edge.kind,
+    ...(edge.note && { note: edge.note }),
+  };
+}
+
+/** Latest recorded disposition of an MP, independent of its text and revocation history. */
+export function measureOutcome(record: NormRecord) {
+  if (!record.type?.startsWith('MPV')) return;
+  return record.relations
+    .flatMap((edge) => {
+      const outcome = outcomeOf(record, edge);
+      return outcome ? [{ ...wholeNormAct(edge), outcome }] : [];
+    })
+    .sort((a, b) => (b.date ?? '').localeCompare(a.date ?? '') || order.compare(a.id, b.id))[0];
+}
+
+/** Edition comparisons use publication first, version intervals use signature first. */
+export function changesAfter(
+  record: NormRecord,
+  date: string,
+  priority: 'publication' | 'signature' = 'publication',
+) {
   const revokedInFull = record.relations.some(
     (edge) => edge.direction === 'changed_by' && wholeNormRevocations.has(edge.kind),
   );
   return record.relations
     .flatMap((edge) => {
-      const actDate = edge.date_published ?? edge.date_signed;
+      const publication = edge.date_published && (priority === 'publication' || !edge.date_signed);
+      const actDate = publication ? edge.date_published : edge.date_signed;
       if (edge.direction !== 'changed_by' || !actDate || actDate <= date) return [];
       const items = edge.items.filter((item) => wording.has(item.action));
       const wholeNorm =
+        outcomeOf(record, edge) ||
         wholeNormRevocations.has(edge.kind) ||
         (revokedInFull && wholeNormRestorations.has(edge.kind));
       return items.length || wholeNorm
@@ -129,7 +179,8 @@ export function changesAfter(record: NormRecord, date: string) {
               id: edge.act_id,
               name: edge.act_name,
               date: actDate,
-              date_basis: edge.date_published ? 'publication' : 'signature',
+              date_basis: publication ? ('publication' as const) : ('signature' as const),
+              ...(edge.note && { relation_note: edge.note }),
               provisions: items,
             },
           ]
@@ -162,19 +213,7 @@ export function normRevocation(record: NormRecord, date?: string) {
     events.some((event) => !event.revokes && (!event.day || !last.day || event.day >= last.day))
   )
     return;
-  const { edge, day } = last;
-  return {
-    id: edge.act_id,
-    name: edge.act_name,
-    ...(day && { date: day }),
-    date_basis: edge.date_published
-      ? ('publication' as const)
-      : edge.date_signed
-        ? ('signature' as const)
-        : ('unknown' as const),
-    kind: edge.kind,
-    ...(edge.note && { note: edge.note }),
-  };
+  return wholeNormAct(last.edge);
 }
 
 /**
@@ -244,7 +283,7 @@ export function provisionScope(
   standaloneAdct: boolean,
 ): string | undefined {
   if (scope === 'CF' || scope === 'TEXTO PRINCIPAL') return undefined;
-  return scope ?? (standaloneAdct ? 'ADCT' : undefined);
+  return scopeKey(scope) ?? (standaloneAdct ? 'ADCT' : undefined);
 }
 
 function containsProvision(
@@ -258,7 +297,7 @@ function containsProvision(
     !wanted.scope &&
     wanted.components.length === 1 &&
     wanted.components[0]?.kind === 'annex' &&
-    actual.scope === wanted.address.toUpperCase()
+    scopeKey(actual.scope) === scopeKey(wanted.address.toUpperCase())
   )
     return true;
   const wantedScope = provisionScope(wanted.scope, standaloneAdct);
@@ -282,7 +321,7 @@ function containsProvision(
         /\bcaput\b/iu.test(source)
       )
         return true;
-      return part.kind === candidate.kind && part.value === candidate.value;
+      return part.kind === candidate.kind && componentValue(part) === componentValue(candidate);
     })
   );
 }
@@ -316,7 +355,7 @@ export function projectChanges(
   provision?: ProvisionAddress,
 ) {
   const unclassified = new Set<string>();
-  const annexSelectors = new Set<string>();
+  const annexSelectors = new Map<string, string>();
   let omittedUnplaced = false;
   const byAct = record.relations
     .flatMap((edge) => {
@@ -364,7 +403,10 @@ export function projectChanges(
                   standaloneAdct,
                 )
               )
-                annexSelectors.add(`${record.id}, ${address.scope}, ${provision.address}`);
+                annexSelectors.set(
+                  provisionScope(address.scope, false) ?? address.scope,
+                  `${record.id}, ${address.scope}, ${provision.address}`,
+                );
               return [];
             }
             if (relation === 'enclosing') scope = relation;
@@ -394,7 +436,7 @@ export function projectChanges(
   const summary = {
     unclassified_count: unclassified.size,
     omittedUnplaced,
-    annexSelectors: [...annexSelectors],
+    annexSelectors: [...annexSelectors.values()],
   };
   if (filters.view === 'by_act') return { rows: byAct, ...summary };
   type Act = (typeof byAct)[number];
@@ -417,11 +459,44 @@ export function projectChanges(
       groups.set(key, group);
     };
     if (!act.items.length) add(null, '', []);
-    for (const [address, items] of Map.groupBy(act.items, (item) => item.address))
-      add(address, items[0]?.senado_address ?? address, items);
+    for (const items of Map.groupBy(
+      act.items,
+      (item) => parseProvision(item.address)?.key ?? item.address,
+    ).values()) {
+      const first = items[0];
+      if (first) add(first.address, first.senado_address, items);
+    }
   }
   const rows = [...groups.values()]
     .sort((a, b) => order.compare(a.norm_id, b.norm_id) || order.compare(a.sort, b.sort))
     .map(({ sort: _, ...group }) => group);
   return { rows, ...summary };
+}
+
+/** Factor only the requested page. The complete projection still binds the continuation token. */
+export function changePage(
+  rows: ReturnType<typeof projectChanges>['rows'],
+  view: ChangeFilters['view'],
+) {
+  type Act = Extract<(typeof rows)[number], { act_id: string }>;
+  const relations: Omit<Act, 'items'>[] = [];
+  const indexes = new Map<string, number>();
+  return {
+    rows: rows.map((row) => {
+      if (!('acts' in row)) return row;
+      const acts = row.acts.map(({ items, ...metadata }) => {
+        // A single act can have multiple relation kinds, notes or publications.
+        const key = JSON.stringify(metadata);
+        let relation = indexes.get(key);
+        if (relation === undefined) {
+          relation = relations.length;
+          indexes.set(key, relation);
+          relations.push(metadata);
+        }
+        return { relation, items };
+      });
+      return { ...row, acts };
+    }),
+    ...(view === 'by_article' && { relations }),
+  };
 }

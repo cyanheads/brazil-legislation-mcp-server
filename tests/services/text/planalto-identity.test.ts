@@ -49,6 +49,52 @@ it('preserves the existing compiled Civil Code candidate', async () => {
   expect(served?.url).toBe('https://www.planalto.gov.br/ccivil_03/leis/2002/l10406compilada.htm');
 });
 
+it.each([
+  [
+    'LEI',
+    '10406',
+    '2002-01-10',
+    'LEI Nº 10.406, DE 10 DE JANEIRO DE 2002',
+    'leis/2002/l10406.htm',
+    'leis/2002/l10406compilada.htm',
+  ],
+  [
+    'LEI',
+    '8078',
+    '1990-09-11',
+    'LEI Nº 8.078, DE 11 DE SETEMBRO DE 1990',
+    'leis/l8078.htm',
+    'leis/l8078compilado.htm',
+  ],
+  [
+    'DEL',
+    '2848',
+    '1940-12-07',
+    'DECRETO-LEI Nº 2.848, DE 7 DE DEZEMBRO DE 1940',
+    'decreto-lei/del2848.htm',
+    'decreto-lei/del2848compilado.htm',
+  ],
+])(
+  'tries the annotated text before the compiled %s %s only for historical reads',
+  async (type, number, date_signed, heading, annotated, compiled) => {
+    const mock = publication(heading);
+    const norm = { ...record, type, number, date_signed };
+    const signal = new AbortController().signal;
+    expect((await readPlanalto(norm, true, [], signal))?.url).toBe(
+      `https://www.planalto.gov.br/ccivil_03/${annotated}`,
+    );
+    mock.mockReturnValueOnce(new Response('<h1>Lei errada</h1><p>Art. 1º Outro texto.</p>'));
+    const notes: string[] = [];
+    expect((await readPlanalto(norm, true, notes, signal))?.url).toBe(
+      `https://www.planalto.gov.br/ccivil_03/${compiled}`,
+    );
+    expect(notes).toContainEqual(expect.stringContaining('did not attest'));
+    expect((await readPlanalto(norm, false, [], signal))?.url).toBe(
+      `https://www.planalto.gov.br/ccivil_03/${compiled}`,
+    );
+  },
+);
+
 function publication(epigraph: string) {
   const fetchMock = vi.fn(
     () =>
