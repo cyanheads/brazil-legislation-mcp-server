@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.3.0](changelog/0.3.x/0.3.0.md) — 2026-12-27 · ⚠️ Breaking
+
+Read the recorded wording of a Brazilian federal provision on a given date. Text and history clients need to update how they read LexML metadata, repeated article numbers and amendment records.
+
 ## [0.2.4](changelog/0.2.x/0.2.4.md) — 2026-12-20
 
 Select individual provisions in grouped Planalto notes, trace annex changes separately and verify LexML records without a uniform name.
