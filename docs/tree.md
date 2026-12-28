@@ -1,6 +1,6 @@
 # brazil-legislation-mcp-server - Directory Structure
 
-Generated on: 2026-12-21 04:46:22
+Generated on: 2026-12-28 02:51:36
 
 ```text
 brazil-legislation-mcp-server/
@@ -133,7 +133,6 @@ brazil-legislation-mcp-server/
 │   ├── lint-mcp.ts
 │   ├── lint-packaging.ts
 │   ├── list-skills.ts
-│   ├── prune-musl-packages.ts
 │   ├── release-github.ts
 │   └── tree.ts
 ├── skills/
@@ -190,6 +189,9 @@ brazil-legislation-mcp-server/
 │   │   │   ├── senado-service.ts
 │   │   │   └── types.ts
 │   │   └── text/
+│   │       ├── dated-evidence.ts
+│   │       ├── dated-text.ts
+│   │       ├── normas-record.ts
 │   │       ├── parse-text.ts
 │   │       ├── planalto.ts
 │   │       └── text-service.ts
@@ -221,6 +223,7 @@ brazil-legislation-mcp-server/
 │   │   │   └── senado-service.test.ts
 │   │   └── text/
 │   │       ├── annex-evidence.test.ts
+│   │       ├── dated-text.test.ts
 │   │       ├── parse-text.test.ts
 │   │       ├── planalto-identity.test.ts
 │   │       ├── provenance.test.ts
@@ -228,9 +231,11 @@ brazil-legislation-mcp-server/
 │   ├── smoke/
 │   └── tools/
 │       ├── citation-lookup.test.ts
+│       ├── dated-text.test.ts
 │       ├── get-changes.test.ts
 │       ├── legislation-contract.test.ts
 │       ├── list-reference.test.ts
+│       ├── publication-selection.test.ts
 │       └── search-norms.test.ts
 ├── .dockerignore
 ├── .env.example
